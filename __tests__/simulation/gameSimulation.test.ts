@@ -20,6 +20,7 @@ import {
   getLLMFallbackStats,
   resetLLMStats,
 } from "../../src/ai/llm/llmAIStrategy";
+import { DEFAULT_MODEL_ID } from "../../src/ai/llm/llmModels";
 import { Card, GamePhase, GameState, PlayerId, TeamId } from "../../src/types";
 import { initializeGame } from "../../src/utils/gameInitialization";
 import { gameLogger, LogLevel } from "../../src/utils/gameLogger";
@@ -113,7 +114,7 @@ describe("Unattended Game Simulation", () => {
               model:
                 process.env.LLM_MODEL ||
                 process.env.OPENROUTER_MODEL ||
-                "google/gemini-3.1-flash-lite",
+                DEFAULT_MODEL_ID,
               apiUrl:
                 process.env.OPENROUTER_API_URL ||
                 "https://openrouter.ai/api/v1/chat/completions",

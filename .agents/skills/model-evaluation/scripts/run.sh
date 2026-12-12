@@ -41,8 +41,11 @@ MAX_LLM_INVALID_PLAYS=""
 
 MODELS=()
 DEFAULT_MODELS=(
-    "deepseek/deepseek-chat"
-    "google/gemini-3.1-flash-lite"
+    "google/gemini-3.5-flash-lite"
+    "anthropic/claude-haiku-5.5"
+    "deepseek/deepseek-v4.1-flash"
+    "qwen/qwen3.8-flash"
+    "openai/gpt-5.4-nano"
 )
 
 # Parse CLI arguments
@@ -247,7 +250,7 @@ else
         elif [ -n "$OPENROUTER_MODEL" ]; then
             echo "• LLM Model:         $OPENROUTER_MODEL (from env/.env)"
         else
-            echo "• LLM Model:         google/gemini-3.1-flash-lite (default)"
+            echo "• LLM Model:         google/gemini-3.5-flash-lite (default)"
         fi
         
         if [ -n "$OPENROUTER_API_KEY" ]; then

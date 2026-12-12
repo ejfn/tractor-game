@@ -22,7 +22,7 @@ Evaluating models helps ensure:
 We provide a unified runner script (`run.sh`) to automatically run sequential game simulations across different models and compile a comparative evaluation report.
 
 ### A. Run Command (Default Models)
-To benchmark the standard model list (`deepseek/deepseek-v4-flash`, `qwen/qwen3-next-80b-a3b-instruct`, `google/gemini-3.1-flash-lite`), run:
+To benchmark the standard model list (`google/gemini-3.5-flash-lite`, `anthropic/claude-haiku-5.5`, `deepseek/deepseek-v4.1-flash`, `qwen/qwen3.8-flash`, `openai/gpt-5.4-nano`), run:
 ```bash
 ./.agents/skills/model-evaluation/scripts/run.sh --eval
 ```
@@ -112,11 +112,13 @@ Review individual game logs in `logs/` to verify:
 
 ---
 
-## 5. Reference Table of Evaluated Models
+## 5. Reference Table of Previously Evaluated Models
+
+> Current built-in default in `src/ai/llm/llmModels.ts` is `google/gemini-3.5-flash-lite`. The rows below record prior benchmark runs; run `./.agents/skills/model-evaluation/scripts/run.sh --eval` to benchmark the updated default list.
 
 | Model | Success Rate | Rule Compliance | Latency | Strategic Verdict |
 | :--- | :--- | :--- | :--- | :--- |
-| **`google/gemini-3.1-flash-lite`** | **100%** | **100%** | **Low (~2.1s)** | **Best Overall**: Flawless formatting, perfect compliance, and matches real-time gameplay speeds. |
+| **`google/gemini-3.1-flash-lite`** (prior default) | **100%** | **100%** | **Low (~2.1s)** | **Best Overall (prior)**: Flawless formatting, perfect compliance, and matches real-time gameplay speeds. |
 | **`deepseek/deepseek-v4-flash`** | **100%** | **100%** | High (~15.8s) | **Excellent Strategy**: Very high strategic depth, but currently too slow for real-time play. |
 | **`qwen/qwen3-next-80b-a3b-instruct`** | High | **100%** | Medium (~3s) | **Elite Tactical**: Great combo play and rules compliance, very responsive. |
 | **`x-ai/grok-4.5`** | High | High | Very High (~17s) | **State-of-the-Art**: Elite card coordination, but extremely high latency. |
