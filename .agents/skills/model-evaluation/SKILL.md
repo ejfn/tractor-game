@@ -114,7 +114,20 @@ Review individual game logs in `logs/` to verify:
 
 ## 5. Reference Table of Previously Evaluated Models
 
-> Current built-in default in `src/ai/llm/llmModels.ts` is `google/gemini-3.5-flash-lite`. The rows below record prior benchmark runs; run `./.agents/skills/model-evaluation/scripts/run.sh --eval` to benchmark the updated default list.
+> Current built-in default in `src/ai/llm/llmModels.ts` is `google/gemini-3.5-flash-lite`. OpenRouter pricing, throughput, and model behavior change over time, so benchmark entries are date-stamped; run `./.agents/skills/model-evaluation/scripts/run.sh --eval` to refresh measurements.
+
+### 2026-12-12 Benchmark
+- **Config**: 1 game × 2 rounds per model (except Qwen stopped mid-Round 1), `reasoning: { effort: "minimal" }`, 25s wall-clock timeout, Kitty Swap LLM enabled (`getAIKittySwapAsync`), OpenRouter live pricing/latency as of **2026-12-12**.
+
+| Model | Calls OK / Timeouts | Rule Retries | Avg Latency (p95 / max) | Avg Out (Reason) Tok | Cost (2 rounds / per call) | Kitty Swap & Verdict |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **`google/gemini-3.5-flash-lite`** *(Current Default)* | **88 / 0** (100%) | **0** | **`1.07s`** (`1.60s` / `1.77s`) | `47` (`0`) | `$0.0634` (`$0.00072`) | 2/2 OK, 0 pts buried — **Best mobile UX**: 2.3× faster than Haiku, 0 retries across 2 consecutive runs |
+| **`anthropic/claude-haiku-5.5`** *(#1 Runner-Up)* | **81 / 0** (100%) | **0** | `2.43s` (`5.34s` / `6.33s`) | `304` (`212`) | **`$0.0364`** (`$0.00045`) | 1/1 OK, 0 pts buried — **Best value (38% cheaper)** & sharpest tactical reasoning; slightly slower per turn |
+| **`openai/gpt-5.4-nano`** | **89 / 0** (100%) | **0** | `3.40s` (`6.51s` / `7.05s`) | `286` (`233`) | `$0.0667` (`$0.00075`) | 1/1 OK, 0 pts + void — Solid tactical play, but slower and pricier than Gemini and Haiku |
+| **`deepseek/deepseek-v4.1-flash`** | `75 / 4` (4 fallbacks) | `0` | `7.17s` (`19.54s` / `21.09s`) | `1,330` (`1,299`) | `$0.0547` (`$0.00073`) | 2/2 OK, 0 pts buried — Still burns ~1.3k reasoning tokens under `minimal`, causing 25s timeouts and higher effective cost |
+| **`qwen/qwen3.8-flash`** | `3 / 8` *(stopped early)* | `0` | `11.38s` (+ 8× 25s timeouts) | `499` (`462`) | `$0.0016` (3 calls) | Timed out — Unusable for real-time mobile play under `effort: "minimal"` due to 25s thinking timeouts |
+
+### Prior Benchmark Archive (Pre-2026-12-12)
 
 | Model | Success Rate | Rule Compliance | Latency | Strategic Verdict |
 | :--- | :--- | :--- | :--- | :--- |

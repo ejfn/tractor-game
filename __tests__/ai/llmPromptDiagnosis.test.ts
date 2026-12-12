@@ -31,11 +31,14 @@ describe("LLM Prompt & Position Diagnosis", () => {
   };
 
   describe("Static system rules", () => {
-    test("fixes No-Trump ruffing description and includes Leading Strategy Order", () => {
+    test("fixes No-Trump ruffing description, tie rule, and Leading Strategy Order", () => {
       expect(STATIC_LLM_GAME_RULES).not.toContain(
         "off-suit bosses cannot be ruffed",
       );
       expect(STATIC_LLM_GAME_RULES).toContain("12 cards total");
+      expect(STATIC_LLM_GAME_RULES).toContain(
+        "Ties: equal-rank cards or combos never beat an earlier play",
+      );
       expect(STATIC_LLM_GAME_RULES).toContain("## 6. Leading — Strategy Order");
       expect(STATIC_LLM_KITTY_SWAP_RULES).toContain("Kitty Swap Strategy");
     });
@@ -427,6 +430,92 @@ describe("LLM Prompt & Position Diagnosis", () => {
       );
       expect(offBossOptions).toContain("banks 10 pts");
     });
+
+    test("displays explicit no-winner tie banner when equal-rank cannot beat earlier lead", () => {
+      const heartsTrump: TrumpInfo = {
+        trumpRank: Rank.Two,
+        trumpSuit: Suit.Hearts,
+        declarerId: PlayerId.Human,
+      };
+      const hand = [
+        card(Suit.Spades, Rank.King, 0),
+        card(Suit.Spades, Rank.Six, 0),
+      ];
+      const state = givePlayerCards(
+        createGameState({
+          trumpInfo: heartsTrump,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 1,
+          currentTrick: createTrick(
+            PlayerId.Human,
+            [card(Suit.Spades, Rank.King, 1)],
+            [],
+            10,
+            PlayerId.Human,
+          ),
+        }),
+        1,
+        hand,
+      );
+      const context = createGameContext(state, PlayerId.Bot1);
+      const options = buildFollowingOptions(
+        state,
+        PlayerId.Bot1,
+        hand,
+        context,
+        {},
+      );
+
+      expect(options).toContain(
+        "None of your legal Spades plays can beat human (equal rank loses to earlier play):",
+      );
+    });
+
+    test("warns against risky 3rd-seat point feeding when teammate win is unsafe", () => {
+      const hand = [
+        card(Suit.Diamonds, Rank.King, 0),
+        card(Suit.Diamonds, Rank.Six, 0),
+      ];
+      // Bot1 leads K♦ (10 pts), Human follows 3♦, Bot3 (3rd seat, Bot1's teammate)
+      // still has Bot2 (4th seat) behind them while A♦ is unseen.
+      const trick = createTrick(
+        PlayerId.Bot1,
+        [card(Suit.Diamonds, Rank.King, 1)],
+        [
+          {
+            playerId: PlayerId.Human,
+            cards: [card(Suit.Diamonds, Rank.Three, 0)],
+          },
+        ],
+        10,
+        PlayerId.Bot1,
+      );
+      const state = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 3,
+          currentTrick: trick,
+        }),
+        3,
+        hand,
+      );
+      const context = createGameContext(state, PlayerId.Bot3);
+      const options = buildFollowingOptions(
+        state,
+        PlayerId.Bot3,
+        hand,
+        context,
+        {},
+      );
+
+      expect(options).toContain(
+        "6♦ → plays 0 pts (safe — risks no extra points if bot2 takes the trick)",
+      );
+      expect(options).toContain(
+        "K♦ → follows under teammate; RISKY: puts 10 more pts at risk (20 pts total on table) — bot2 still acts and can capture it",
+      );
+    });
   });
 
   describe("buildLeadingOptions", () => {
@@ -498,10 +587,13 @@ describe("LLM Prompt & Position Diagnosis", () => {
       );
 
       expect(options).toContain(
-        "K♠ (trump, 10 pts) → a higher trump is still out — if an opponent takes it you feed 10 pts",
+        "K♠ (trump, 10 pts) → NOT a boss; a higher trump is still out — RISKY to lead (feeds 10 pts if an opponent takes it)",
       );
       expect(options).toContain(
-        "5♠ (trump, 5 pts) → a higher trump is still out — if an opponent takes it you feed 5 pts",
+        "5♠ (trump, 5 pts) → NOT a boss; a higher trump is still out — RISKY to lead (feeds 5 pts if an opponent takes it)",
+      );
+      expect(options.indexOf("trump singles")).toBeLessThan(
+        options.indexOf("K♠ (trump, 10 pts)"),
       );
       expect(options).not.toContain("K♠, 5♠");
       const tractorLine = options
@@ -510,6 +602,40 @@ describe("LLM Prompt & Position Diagnosis", () => {
       expect(tractorLine).toBeDefined();
       expect(tractorLine).toContain("spends a trump tractor");
       expect(tractorLine).not.toContain("spends a trump pair");
+    });
+
+    test("orders safe off-suit 0-pt exits ahead of beaten point leads and tags them NOT a boss", () => {
+      const hand = [
+        card(Suit.Diamonds, Rank.King, 0),
+        card(Suit.Diamonds, Rank.Six, 0),
+      ];
+      const state = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 1,
+        }),
+        1,
+        hand,
+      );
+      const context = createGameContext(state, PlayerId.Bot1);
+      const options = buildLeadingOptions(
+        state,
+        PlayerId.Bot1,
+        hand,
+        TRUMP_TWO_SPADES,
+        context,
+        {},
+      );
+
+      expect(options).toContain("low singles (6♦)");
+      expect(options).toContain("K♦ (Diamonds, 10 pts) → NOT a boss;");
+      expect(options).toContain(
+        "RISKY to lead (feeds 10 pts if an opponent takes it)",
+      );
+      expect(options.indexOf("low singles (6♦)")).toBeLessThan(
+        options.indexOf("K♦ (Diamonds, 10 pts)"),
+      );
     });
   });
 
@@ -558,6 +684,80 @@ describe("LLM Prompt & Position Diagnosis", () => {
       expect(followPrompt.user).not.toContain(
         "Select exactly 1 card(s) from the led group",
       );
+    });
+
+    test("distinguishes penultimate trick from FINAL TRICK based on handSize and ledCardCount", () => {
+      const twoCards = [
+        card(Suit.Diamonds, Rank.King, 0),
+        card(Suit.Spades, Rank.Ace, 0),
+      ];
+
+      // 2 cards left, following a 1-card lead -> Penultimate trick
+      const penultimateState = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 1,
+          currentTrick: createTrick(
+            PlayerId.Human,
+            [card(Suit.Diamonds, Rank.Eight, 0)],
+            [],
+            0,
+            PlayerId.Human,
+          ),
+        }),
+        1,
+        twoCards,
+      );
+      const penultimatePrompt = buildLLMUserPrompt(
+        penultimateState,
+        PlayerId.Bot1,
+        twoCards,
+      );
+      expect(penultimatePrompt.user).toContain("Penultimate trick");
+      expect(penultimatePrompt.user).not.toContain("FINAL TRICK");
+
+      // 2 cards left, following a 2-card pair -> FINAL TRICK
+      const finalPairState = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 1,
+          currentTrick: createTrick(
+            PlayerId.Human,
+            [card(Suit.Spades, Rank.Ten, 0), card(Suit.Spades, Rank.Ten, 1)],
+            [],
+            20,
+            PlayerId.Human,
+          ),
+        }),
+        1,
+        twoCards,
+      );
+      const finalPairPrompt = buildLLMUserPrompt(
+        finalPairState,
+        PlayerId.Bot1,
+        twoCards,
+      );
+      expect(finalPairPrompt.user).toContain("FINAL TRICK");
+
+      // 1 card left, leading -> FINAL TRICK
+      const oneCard = [card(Suit.Spades, Rank.Ace, 0)];
+      const lastCardState = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 1,
+        }),
+        1,
+        oneCard,
+      );
+      const lastCardPrompt = buildLLMUserPrompt(
+        lastCardState,
+        PlayerId.Bot1,
+        oneCard,
+      );
+      expect(lastCardPrompt.user).toContain("FINAL TRICK");
     });
   });
 });

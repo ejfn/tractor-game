@@ -14,6 +14,7 @@ export const STATIC_LLM_GAME_RULES = `# Shengji / Tractor — Game Reference
 - Trump Group (one combined suit): Big Joker > Small Joker > trump-rank in trump suit > trump-rank in other suits (equal; first played wins) > trump-suit regulars (A > K > ... skipping trump rank).
 - Trump-rank cards in every suit belong to Trump Group (e.g. 2♥ when rank is 2 is trump, not Hearts) and beat any off-suit Ace.
 - Off-Suit: highest unplayed card of a suit (A, or K if A is trump rank) is the "boss". Cross-suit off-suit cards cannot beat each other.
+- Ties: equal-rank cards or combos never beat an earlier play (first played wins).
 - No-Trump Round: only Jokers and the four trump-rank cards (12 cards total) are trump; off-suit bosses are rarely ruffed, though Jokers and trump-ranks still beat them.
 
 ## 3. Combos & Tractors
@@ -31,7 +32,7 @@ export const STATIC_LLM_GAME_RULES = `# Shengji / Tractor — Game Reference
 ## 5. Reading the Options & Strategy
 - **## Lead Options** / **## Your Options** list legal plays and point consequences. Pick from those listed options.
 - **Point Priority**: Points decide the round (80 threshold). When opponents are winning live points (5, 10, 20+ pts), strongly prefer contesting and capturing them (e.g. ruff when void) unless the trump cost is disproportionate (such as spending a top trump or breaking a tractor for 5 pts).
-- **Point Flow**: When your teammate's win is secured, feed point cards (5, 10, K) to bank them; when opponents are winning a trick you cannot take, dump non-point cards to starve them.
+- **Point Flow**: Feed point cards (5, 10, K) ONLY when your teammate's win is secured (4th seat or unbeatable boss) — NEVER feed points when an opponent behind you can still take the trick. When opponents are winning a trick you cannot take, dump 0-pt cards to starve them.
 - **Resource Conservation**: Conserve scarce bosses and high trumps on tricks you cannot win or that are already secured, without hoarding them at the cost of surrendering significant live points.
 - **Position Roles**:
   - **2nd & 3rd Seat (Middle)**: Your play sets the trick threshold ahead of players behind you: playing strong blocks cheap wins (or covers a teammate's vulnerable lead); ducking low lets a partner behind win cheaply.
@@ -39,7 +40,7 @@ export const STATIC_LLM_GAME_RULES = `# Shengji / Tractor — Game Reference
 
 ## 6. Leading — Strategy Order
 1. **Cash winners & attack with off-suit combos**: Lead off-suit bosses (Aces/top live card), unbeatable multi-combos, or strong pairs/tractors (pairs are hard to beat in-suit and require trump pairs to ruff).
-2. **Exit the lead**: Without safe winners or viable off-suit combos, lead a low non-point card from a weak suit to pass the lead safely.
+2. **Exit the lead**: Without safe winners or viable off-suit combos, lead a low 0-pt card from a weak suit to pass the lead safely — avoid leading beatable point cards (5, 10, K) when higher cards are still out.
 3. **Trump conservation**: Avoid leading single Jokers, trump-rank cards, or isolated trumps into empty tricks — opponents follow low for ≈0 pts while you lose ruffing and endgame control. Lead trump pairs/tractors mainly when holding multiple trump combos to drain opponents' trumps.
 `;
 

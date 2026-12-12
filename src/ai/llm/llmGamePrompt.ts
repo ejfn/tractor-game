@@ -286,16 +286,30 @@ function localFormatScorePressure(
 function localFormatGamePhase(
   handSize: number,
   isAttackingTeam: boolean,
+  isLeading: boolean,
+  ledCardCount: number,
 ): string {
-  if (handSize <= 2) {
+  const isFinalTrickNow =
+    handSize === 1 || (!isLeading && ledCardCount === handSize);
+  if (isFinalTrickNow) {
     return isAttackingTeam
-      ? `Final tricks (${handSize} cards left — hold pair/boss to win final trick kitty multiplier)`
-      : `Final tricks (${handSize} cards left — hold pair/boss to block attackers from winning the final trick kitty multiplier)`;
+      ? "FINAL TRICK (last play — play your strongest legal play now to win the final-trick kitty multiplier)"
+      : "FINAL TRICK (last play — play your strongest legal play now to block attackers from winning the final-trick kitty multiplier)";
+  }
+  if (handSize === 2) {
+    if (isLeading) {
+      return isAttackingTeam
+        ? "Penultimate trick (2 cards left — NOT the final trick unless you lead a 2-card combo; save your highest card for the final trick if leading a single)"
+        : "Penultimate trick (2 cards left — NOT the final trick unless you lead a 2-card combo; save your highest card to block the final trick if leading a single)";
+    }
+    return isAttackingTeam
+      ? "Penultimate trick (2 cards left, 1-card trick — NOT the final trick yet; 1 trick remains after this — save your highest card for the final trick)"
+      : "Penultimate trick (2 cards left, 1-card trick — NOT the final trick yet; 1 trick remains after this — save your highest card to block the final trick)";
   }
   if (handSize <= 4) {
     return isAttackingTeam
-      ? `Endgame (${handSize} cards left — prepare pair/boss for final trick kitty multiplier)`
-      : `Endgame (${handSize} cards left — prepare pair/boss to block attackers from winning the final trick kitty multiplier)`;
+      ? `Endgame (${handSize} cards left — save a pair/boss for final trick kitty multiplier)`
+      : `Endgame (${handSize} cards left — save a pair/boss to block attackers from winning the final trick kitty multiplier)`;
   }
   return "";
 }
@@ -405,9 +419,15 @@ export function buildLLMUserPrompt(
   const partnerId = getPartnerId(playerId);
 
   const partnerSignalsStr = localFormatPartnerSignals(gameState, partnerId);
+  const ledCardCount =
+    !currentTrick || currentTrick.plays.length === 0
+      ? 0
+      : currentTrick.plays[0].cards.length;
   const phaseStr = localFormatGamePhase(
     handCards.length,
     gameContext.isAttackingTeam,
+    isLeading,
+    ledCardCount,
   );
 
   const userPrompt = buildUserPromptTemplate({

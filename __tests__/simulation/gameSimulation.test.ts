@@ -2,7 +2,10 @@
 import * as fs from "fs";
 import * as path from "path";
 
-import { getAIKittySwap, getAITrumpDeclaration } from "../../src/ai/aiLogic";
+import {
+  getAIKittySwapAsync,
+  getAITrumpDeclaration,
+} from "../../src/ai/aiLogic";
 import {
   dealNextCard,
   finalizeTrumpDeclaration,
@@ -369,7 +372,7 @@ async function runKittyPhase(
   const kittyManager = state.players[state.roundStartingPlayerIndex];
 
   // AI handles kitty swap
-  const kittyCards = getAIKittySwap(state, kittyManager.id);
+  const kittyCards = await getAIKittySwapAsync(state, kittyManager.id);
 
   // Apply kitty swap
   state = putbackKittyCards(state, kittyCards, kittyManager.id);

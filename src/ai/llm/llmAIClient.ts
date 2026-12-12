@@ -9,11 +9,72 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface OpenRouterReasoningConfig {
+  effort: "minimal" | "low" | "medium" | "high" | "none";
+}
+
+export interface OpenRouterUsageTelemetry {
+  promptTokens?: number;
+  completionTokens?: number;
+  reasoningTokens?: number;
+  cachedTokens?: number;
+  cost?: number;
+}
+
 export interface OpenRouterPayload {
   model: string;
   messages: ChatMessage[];
   temperature: number;
   response_format?: { type: "json_object" };
+  reasoning?: OpenRouterReasoningConfig;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function localExtractUsageTelemetry(usage: unknown): OpenRouterUsageTelemetry {
+  if (!isRecord(usage)) return {};
+  const telemetry: OpenRouterUsageTelemetry = {};
+  if (typeof usage.prompt_tokens === "number") {
+    telemetry.promptTokens = usage.prompt_tokens;
+  }
+  if (typeof usage.completion_tokens === "number") {
+    telemetry.completionTokens = usage.completion_tokens;
+  }
+  if (typeof usage.cost === "number") {
+    telemetry.cost = usage.cost;
+  }
+  if (isRecord(usage.completion_tokens_details)) {
+    const rt = usage.completion_tokens_details.reasoning_tokens;
+    if (typeof rt === "number") {
+      telemetry.reasoningTokens = rt;
+    }
+  }
+  if (isRecord(usage.prompt_tokens_details)) {
+    const ct = usage.prompt_tokens_details.cached_tokens;
+    if (typeof ct === "number") {
+      telemetry.cachedTokens = ct;
+    }
+  }
+  return telemetry;
+}
+
+function localBuildPayload(
+  model: string,
+  messages: ChatMessage[],
+  useJsonFormat: boolean,
+): OpenRouterPayload {
+  const payload: OpenRouterPayload = {
+    model,
+    messages,
+    temperature: 0.1, // Low temperature for deterministic card selection and formatting
+    reasoning: { effort: "minimal" },
+  };
+  if (useJsonFormat) {
+    payload.response_format = { type: "json_object" };
+  }
+  return payload;
 }
 
 function cleanErrorMessage(
@@ -63,16 +124,7 @@ export async function callOpenRouter(
     );
   }
 
-  const payload: OpenRouterPayload = {
-    model,
-    messages,
-    temperature: 0.1, // Low temperature for deterministic card selection and formatting
-  };
-
-  if (useJsonFormat) {
-    payload.response_format = { type: "json_object" };
-  }
-
+  const payload = localBuildPayload(model, messages, useJsonFormat);
   const postData = JSON.stringify(payload);
 
   gameLogger.info("llm_api_call_start", {
@@ -129,6 +181,7 @@ export async function callOpenRouter(
 
     gameLogger.info("llm_api_call_success", {
       responseLength: assistantMessage.length,
+      ...localExtractUsageTelemetry(data?.usage),
     });
 
     return assistantMessage;
@@ -170,16 +223,7 @@ function callOpenRouterNode(
         );
       }
 
-      const payload: OpenRouterPayload = {
-        model,
-        messages,
-        temperature: 0.1,
-      };
-
-      if (useJsonFormat) {
-        payload.response_format = { type: "json_object" };
-      }
-
+      const payload = localBuildPayload(model, messages, useJsonFormat);
       const postData = JSON.stringify(payload);
 
       const url = new URL(apiUrl);
@@ -206,6 +250,8 @@ function callOpenRouterNode(
         transport: "node-https",
       });
 
+      let settled = false;
+
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const req = https.request(options, (res: any) => {
         const statusCode = res.statusCode || 0;
@@ -217,6 +263,7 @@ function callOpenRouterNode(
         });
 
         res.on("end", () => {
+          if (settled) return;
           if (statusCode < 200 || statusCode >= 300) {
             gameLogger.error("llm_api_error_response", {
               status: statusCode,
@@ -228,7 +275,7 @@ function callOpenRouterNode(
               res.statusMessage || "HTTP Error",
               body,
             );
-            reject(
+            finishError(
               new Error(
                 `OpenRouter API error (HTTP ${statusCode}): ${friendlyDetails}`,
               ),
@@ -242,7 +289,7 @@ function callOpenRouterNode(
 
             if (!assistantMessage) {
               gameLogger.error("llm_api_empty_response", { data });
-              reject(
+              finishError(
                 new Error(
                   "OpenRouter API returned an empty or invalid chat completion payload.",
                 ),
@@ -252,30 +299,55 @@ function callOpenRouterNode(
 
             gameLogger.info("llm_api_call_success", {
               responseLength: assistantMessage.length,
+              ...localExtractUsageTelemetry(data?.usage),
             });
-            resolve(assistantMessage);
+            finishSuccess(assistantMessage);
           } catch (error) {
-            reject(
+            finishError(
               new Error(`Failed to parse OpenRouter response JSON: ${error}`),
             );
           }
         });
       });
 
+      const wallClockTimer = setTimeout(() => {
+        if (settled) return;
+        gameLogger.error("llm_api_timeout", { timeoutMs, kind: "wallClock" });
+        finishError(
+          new Error(`OpenRouter API request timed out after ${timeoutMs}ms.`),
+        );
+        req.destroy();
+      }, timeoutMs);
+
+      const finishError = (err: unknown): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(wallClockTimer);
+        reject(err);
+      };
+      const finishSuccess = (content: string): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(wallClockTimer);
+        resolve(content);
+      };
+
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       req.on("error", (error: any) => {
+        if (settled) return;
         gameLogger.error("llm_api_failed", {
           error: error instanceof Error ? error.message : String(error),
         });
-        reject(error);
+        finishError(error);
       });
 
       req.on("timeout", () => {
-        req.destroy();
-        gameLogger.error("llm_api_timeout", { timeoutMs });
-        reject(
+        if (settled) return;
+        gameLogger.error("llm_api_timeout", { timeoutMs, kind: "socket" });
+        finishError(
           new Error(`OpenRouter API request timed out after ${timeoutMs}ms.`),
         );
+        req.destroy();
       });
 
       req.write(postData);

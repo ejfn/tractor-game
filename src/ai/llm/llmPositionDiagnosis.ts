@@ -167,7 +167,7 @@ export function buildFollowingOptions(
           : `surrenders the ${trickPoints} pts on the table to attackers (adds to their 80)`;
       }
       if (isTeammateWinning && !teammateWinSafe && trickPoints > 0) {
-        return `plays 0 pts, but leaves the ${trickPoints} pts on the table vulnerable to ${oppList}`;
+        return `plays 0 pts (safe — risks no extra points if ${oppList} takes the trick)`;
       }
       return `loses; concedes nothing of yours`;
     }
@@ -177,7 +177,7 @@ export function buildFollowingOptions(
         : `banks ${points} pts for your team — denied from the attackers`;
     }
     if (isTeammateWinning) {
-      return `adds ${points} pts, but ${remainingOpponents.join("/")} can still take the trick`;
+      return `RISKY: puts ${points} more pts at risk (${totalLost} pts total on table) — ${oppList} still acts and can capture it`;
     }
     return isAttacking
       ? `gives the defenders ${totalLost} pts (${trickPoints > 0 ? `${trickPoints} on table + ` : ""}${points} played) — lost from your 80`
@@ -242,6 +242,13 @@ export function buildFollowingOptions(
       );
       for (const combo of sortCombosAsc(winners, trumpInfo)) {
         lines.push(`- ${playLabel(combo.cards)} → ${beatYield(combo.cards)}`);
+      }
+      if (winners.length === 0 && losers.length > 0) {
+        lines.push(
+          isTeammateWinning
+            ? `- Teammate ${winnerId} currently wins; none of your legal ${suitName(ledSuit)} plays overtakes them:`
+            : `- None of your legal ${suitName(ledSuit)} plays can beat ${winnerId} (equal rank loses to earlier play):`,
+        );
       }
       lines.push(
         ...renderLosers(
@@ -719,16 +726,37 @@ export function buildLeadingOptions(
     lines.push(`- ${playLabel(c.cards)} (${kind}${pts}) → ${fate}`);
   }
 
-  // Off-suit singles: bosses (likely win) and point cards stand alone; collapse
-  // the low rubbish per suit into one class.
+  // Off-suit singles: bosses (guaranteed/top live winners) first, then safe
+  // 0-pt exits, and finally risky beaten point singles clearly tagged.
   const offSingles = dedupeSingles(offSuit.filter((c) => c.cards.length === 1));
-  const notableSingles = offSingles.filter(
-    (c) =>
-      c.metadata.isUnbeatable ||
-      isBiggestInSuit(c.cards[0], trumpInfo) ||
-      c.metadata.points > 0,
+  const bossOffSingles = offSingles.filter(
+    (c) => c.metadata.isUnbeatable || isBiggestInSuit(c.cards[0], trumpInfo),
   );
-  for (const c of sortCandidatesDesc(notableSingles, trumpInfo)) {
+  const beatenPointOffSingles = offSingles.filter(
+    (c) => !bossOffSingles.includes(c) && c.metadata.points > 0,
+  );
+  const rubbishSingles = offSingles.filter(
+    (c) => !bossOffSingles.includes(c) && !beatenPointOffSingles.includes(c),
+  );
+
+  for (const c of sortCandidatesDesc(bossOffSingles, trumpInfo)) {
+    const card = c.cards[0];
+    const pts = card.points > 0 ? `, ${card.points} pts` : "";
+    const ruffRisk = localVoidRuffRiskNote(card.suit);
+    const fate = c.metadata.isUnbeatable
+      ? `unbeatable in-suit → wins unless an opponent ruffs; keeps the lead (spends a boss, not trump)${card.points > 0 ? ` — banks ${card.points} pts` : ""}`
+      : `suit boss → wins unless ruffed${card.points > 0 ? `; if ruffed you feed ${card.points} pts` : ""}`;
+    lines.push(
+      `- ${card.toString()} (${suitName(card.suit)}${pts}) → ${fate}${ruffRisk}`,
+    );
+  }
+  if (rubbishSingles.length > 0) {
+    const cards = rubbishSingles.map((c) => c.cards[0]);
+    lines.push(
+      `- low singles (${listLabel(cards)}) → low cards; give up the lead, carry no points`,
+    );
+  }
+  for (const c of sortCandidatesDesc(beatenPointOffSingles, trumpInfo)) {
     const card = c.cards[0];
     const pts = card.points > 0 ? `, ${card.points} pts` : "";
     const unseenSuitCards = getRemainingUnseenCards(
@@ -741,27 +769,16 @@ export function buildLeadingOptions(
     );
     const ruffRisk = localVoidRuffRiskNote(card.suit);
     let fate: string;
-    if (c.metadata.isUnbeatable) {
-      fate = `unbeatable in-suit → wins unless an opponent ruffs; keeps the lead (spends a boss, not trump)${card.points > 0 ? ` — banks ${card.points} pts` : ""}`;
-    } else if (isBiggestInSuit(card, trumpInfo)) {
-      fate = `suit boss → wins unless ruffed${card.points > 0 ? `; if ruffed you feed ${card.points} pts` : ""}`;
-    } else if (higherUnseen.length > 0) {
+    if (higherUnseen.length > 0) {
       const distinctRanks = Array.from(
         new Set(higherUnseen.map((h) => h.toString())),
       ).join("/");
-      fate = `${higherUnseen.length} higher card(s) unplayed (${distinctRanks}) — if an opponent takes it you feed ${card.points} pts`;
+      fate = `NOT a boss; ${higherUnseen.length} higher card(s) unplayed (${distinctRanks}) — RISKY to lead (feeds ${card.points} pts if an opponent takes it)`;
     } else {
-      fate = `a higher ${suitName(card.suit)} is still out — if an opponent takes it you feed them ${card.points} pts`;
+      fate = `NOT a boss; a higher ${suitName(card.suit)} is still out — RISKY to lead (feeds ${card.points} pts if an opponent takes it)`;
     }
     lines.push(
       `- ${card.toString()} (${suitName(card.suit)}${pts}) → ${fate}${ruffRisk}`,
-    );
-  }
-  const rubbishSingles = offSingles.filter((c) => !notableSingles.includes(c));
-  if (rubbishSingles.length > 0) {
-    const cards = rubbishSingles.map((c) => c.cards[0]);
-    lines.push(
-      `- low singles (${listLabel(cards)}) → low cards; give up the lead, carry no points`,
     );
   }
 
@@ -827,12 +844,6 @@ export function buildLeadingOptions(
           (c) => c.cards[0].points === 0,
         );
 
-        for (const c of sortCandidatesDesc(beatenPointSingles, trumpInfo)) {
-          const card = c.cards[0];
-          lines.push(
-            `- ${card.toString()} (trump, ${card.points} pts) → a higher trump is still out — if an opponent takes it you feed ${card.points} pts; spends a trump`,
-          );
-        }
         if (beatenNonPointSingles.length > 0) {
           const cards = beatenNonPointSingles
             .map((c) => c.cards[0])
@@ -843,6 +854,12 @@ export function buildLeadingOptions(
             );
           lines.push(
             `- trump singles (${listLabel(cards)}) → a higher trump is still out, so leading one likely loses — it passes the lead and gives up no points; spends a trump`,
+          );
+        }
+        for (const c of sortCandidatesDesc(beatenPointSingles, trumpInfo)) {
+          const card = c.cards[0];
+          lines.push(
+            `- ${card.toString()} (trump, ${card.points} pts) → NOT a boss; a higher trump is still out — RISKY to lead (feeds ${card.points} pts if an opponent takes it); spends a trump`,
           );
         }
       }
