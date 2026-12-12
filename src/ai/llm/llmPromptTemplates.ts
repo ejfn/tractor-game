@@ -1,53 +1,83 @@
+export enum PromptMode {
+  Leading = "leading",
+  Following = "following",
+  KittySwap = "kittySwap",
+}
+
 export const STATIC_LLM_GAME_RULES = `# Shengji / Tractor — Game Reference
 
 ## 1. Objective (points win the round, not tricks)
-- The round is decided by POINTS (200 pts total in the deck: 5s=5, 10s=10, Ks=10). Attackers win by capturing 80+ pts; defenders win by holding attackers under 80 (capturing 125+ pts).
-- A trick matters only for the points it carries and for the lead it gives the winner. Your role and score are in **## Current State**.
-- Kitty multiplier: if attackers win the FINAL trick, the buried kitty points are captured back, multiplied by the final lead structure (single x2, pair x4, 2-pair tractor x8).
+- 200 pts in deck (5=5, 10=10, K=10). Attackers win at 80+ pts; defenders win by holding attackers under 80 (125+ pts). Role and score are in **## Current State**.
+- Tricks matter only for carried points and lead control. Final-trick kitty multiplier: if attackers win the last trick, buried kitty points are scored back multiplied by final lead structure (single x2, pair x4, 2-pair tractor x8).
 
 ## 2. Card Strength (High -> Low)
 - Trump Group (one combined suit): Big Joker > Small Joker > trump-rank in trump suit > trump-rank in other suits (equal; first played wins) > trump-suit regulars (A > K > ... skipping trump rank).
-- Trump-rank cards in every suit are Trump Group, not their printed suit (2♥ with trump rank 2 is trump, not Hearts); they beat any off-suit Ace.
-- Off-Suit: the highest unplayed card of a suit (A, or K if A is trump rank) is the "boss". Cross-suit cards cannot beat each other.
-- No-Trump Round: only Jokers and the four trump-rank cards are trump; off-suit bosses cannot be ruffed.
+- Trump-rank cards in every suit belong to Trump Group (e.g. 2♥ when rank is 2 is trump, not Hearts) and beat any off-suit Ace.
+- Off-Suit: highest unplayed card of a suit (A, or K if A is trump rank) is the "boss". Cross-suit off-suit cards cannot beat each other.
+- Ties: equal-rank cards or combos never beat an earlier play (first played wins).
+- No-Trump Round: only Jokers and the four trump-rank cards (12 cards total) are trump; off-suit bosses are rarely ruffed, though Jokers and trump-ranks still beat them.
 
 ## 3. Combos & Tractors
-- Single (1 card); Pair (2 identical cards); Tractor (2+ consecutive pairs in one suit/trump group).
+- Single (1); Pair (2 identical cards); Tractor (2+ consecutive pairs in one suit/trump group).
 - Structure rule: only matching combo structures can beat a play (a single cannot beat a pair; a pair cannot beat a tractor).
-- Trump tractor order: trump-suit A -> off-suit rank -> trump rank -> SJ -> BJ (two off-suit-rank pairs are equal, not consecutive).
-- Off-suit tractors skip the trump rank (6-8 is consecutive when 7 is trump rank).
-- Multi-combo: 2+ combos of one non-trump suit led together; legal only when every component is unbeatable, or all 3 opponents/partners are void.
+- Trump tractor order: trump-suit A -> off-suit rank -> trump rank -> SJ -> BJ (two off-suit-rank pairs are equal, not consecutive). Off-suit tractors skip the trump rank.
+- Multi-combo: 2+ combos of one non-trump suit led together; legal only when every component is unbeatable or all 3 other players are void.
 
 ## 4. Following — the Absolute Laws (legality, not strategy)
-- **## Active Trick** names the led group — follow THAT group only. A trump-rank lead is a Trump Group lead.
-- If you hold cards in the led group, you MUST follow it, matching the led combo structure and total card count.
+- **## Active Trick** names the led group — follow THAT group only (a trump-rank lead is Trump Group).
+- If you hold cards in the led group, you MUST follow it, matching led combo structure and total card count.
 - NEVER split a pair you hold while a matching combo is required, and NEVER play cards you do not hold — copy notations from YOUR HAND.
-- Void rule: only when void in the led group may you ruff with trump (to contest the trick) or sluff off-suit (which automatically loses).
+- Void rule: only when void in the led group may you ruff with trump (to contest) or sluff off-suit (loses automatically).
 
 ## 5. Reading the Options & Strategy
-- **## Lead Options** / **## Your Options** list legal plays and consequence classes. Pick your cards from those listed options.
-- **Point Priority**: POINTS WIN THE GAME (80 threshold). When opponents are winning points on the table (5, 10, 20 pts), always contest and capture those points (e.g. ruff when void) rather than letting opponents take them.
-- **Point Flow**: When your teammate's win is secured, feed point cards (5, 10, K) to bank them; when opponents are winning a trick you cannot win, dump non-point cards to starve them of points.
-- **Resource Conservation**: Conserve scarce bosses and high trumps on tricks you cannot win or that are already secured. But never hoard trumps at the expense of surrendering live points to opponents.
-- **Position Roles (Inherent to Seat, Regardless of Lead)**:
-  - **2nd & 3rd Seat (Middle)**: By position, you have a blocking and threshold role because players act behind you. Your play sets the trick threshold: playing strong blocks the next player from winning cheaply (or takes over the lead from a teammate's pass); ducking low allows the player behind to win with minimal strength.
-  - **4th Seat (Last)**: You have complete information for the trick. Win as cheaply as possible against opponents, or contribute points when your teammate's win is secured.
+- **## Lead Options** / **## Your Options** list legal plays and point consequences. Pick from those listed options.
+- **Point Priority**: Points decide the round (80 threshold). When opponents are winning live points (5, 10, 20+ pts), strongly prefer contesting and capturing them (e.g. ruff when void) unless the trump cost is disproportionate (such as spending a top trump or breaking a tractor for 5 pts).
+- **Point Flow**: Feed point cards (5, 10, K) ONLY when your teammate's win is secured (4th seat or unbeatable boss) — NEVER feed points when an opponent behind you can still take the trick. When opponents are winning a trick you cannot take, dump 0-pt cards to starve them.
+- **Resource Conservation**: Conserve scarce bosses and high trumps on tricks you cannot win or that are already secured, without hoarding them at the cost of surrendering significant live points.
+- **Position Roles**:
+  - **2nd & 3rd Seat (Middle)**: Your play sets the trick threshold ahead of players behind you: playing strong blocks cheap wins (or covers a teammate's vulnerable lead); ducking low lets a partner behind win cheaply.
+  - **4th Seat (Last)**: Complete trick info — win as cheaply as possible against opponents, or feed points when your teammate's win is secured.
+
+## 6. Leading — Strategy Order
+1. **Cash winners & attack with off-suit combos**: Lead off-suit bosses (Aces/top live card), unbeatable multi-combos, or strong pairs/tractors (pairs are hard to beat in-suit and require trump pairs to ruff).
+2. **Exit the lead**: Without safe winners or viable off-suit combos, lead a low 0-pt card from a weak suit to pass the lead safely — avoid leading beatable point cards (5, 10, K) when higher cards are still out.
+3. **Trump conservation**: Avoid leading single Jokers, trump-rank cards, or isolated trumps into empty tricks — opponents follow low for ≈0 pts while you lose ruffing and endgame control. Lead trump pairs/tractors mainly when holding multiple trump combos to drain opponents' trumps.
+`;
+
+export const STATIC_LLM_KITTY_SWAP_RULES = `# Shengji / Tractor — Kitty Swap Reference
+
+## 1. Objective & Kitty Multiplier
+- 200 pts in deck (5=5, 10=10, K=10). Attackers need 80+ pts to win; defenders win by holding attackers under 80.
+- Final-trick kitty multiplier: if attackers win the final trick, the 8 cards buried in the kitty are scored back multiplied by the final lead structure (single x2, pair x4, 2-pair tractor x8).
+
+## 2. Trump Group & Card Value
+- Trump Group: Big Joker > Small Joker > trump-rank in trump suit > trump-rank in other suits > trump-suit regulars.
+- Off-suit Aces (or Kings when Ace is trump rank) are suit bosses that win leads and control tempo.
+
+## 3. Kitty Swap Strategy (Bury 8 of 33 Cards)
+- **Void short weak off-suits**: Clearing a 1–3 card off-suit lets you ruff that suit later with trumps.
+- **Avoid burying points**: Point cards in the kitty (especially 10s and Ks) can swing 20–80+ pts on the final-trick multiplier; bury 0-pt cards whenever viable.
+- **Protect trumps, bosses, pairs & tractors**: Keep trump cards, off-suit Aces/bosses, and intact pairs/tractors (pairs are hard to beat and set up x4/x8 final tricks).
+- Pick one of the candidate sets in **## Kitty Swap Options** or assemble 8 exact cards from **## Your Hand**.
 `;
 
 export interface UserPromptTemplateArgs {
+  mode: PromptMode;
   playerId: string;
   teamId: string;
   partnerId: string;
   trumpRank: string;
   trumpSuit: string;
+  declarerId?: string;
   isAttacking: boolean;
   attackingPoints: number;
-  historyStr: string;
-  voidsStr: string;
+  scorePressureStr: string;
+  roundProgressStr: string;
+  historyStr?: string;
+  voidsStr?: string;
   liveSuitPointsStr: string;
-  activeTrickStatusStr: string;
+  activeTrickStatusStr?: string;
   handChoicesStr: string;
-  isLeading: boolean;
   optionsStr: string;
   taskInstructionStr: string;
   phaseStr?: string;
@@ -56,6 +86,9 @@ export interface UserPromptTemplateArgs {
 
 // 1. Current State Block
 function buildCurrentStateBlock(args: UserPromptTemplateArgs): string {
+  const declarerNote = args.declarerId
+    ? ` (declared by ${args.declarerId})`
+    : "";
   const phaseLine = args.phaseStr ? `\n- Phase: ${args.phaseStr}` : "";
   const partnerLine = args.partnerSignalsStr
     ? `\n- Teammate initiative: ${args.partnerSignalsStr}`
@@ -64,24 +97,29 @@ function buildCurrentStateBlock(args: UserPromptTemplateArgs): string {
 - Player: ${args.playerId} (Team ${args.teamId}, partner: ${args.partnerId})
 - Role: ${args.isAttacking ? "Attacking — your team must capture 80+ pts this round; points the opponents take are lost from that total" : "Defending — you win by keeping the attackers under 80; every point the attackers capture counts against you"}
 - Attacking team points: ${args.attackingPoints} / 80
-- Trump: rank ${args.trumpRank}, suit ${args.trumpSuit}
+- Score pressure: ${args.scorePressureStr}
+- Round progress: ${args.roundProgressStr}
+- Trump: rank ${args.trumpRank}, suit ${args.trumpSuit}${declarerNote}
 - Live off-suit points (unseen): ${args.liveSuitPointsStr}${phaseLine}${partnerLine}`;
 }
 
 // 2. History Block
 function buildHistoryBlock(args: UserPromptTemplateArgs): string {
+  if (!args.historyStr) return "";
   return `## Recent Tricks
 ${args.historyStr}`;
 }
 
 // 3. Voids Block
 function buildVoidsBlock(args: UserPromptTemplateArgs): string {
+  if (!args.voidsStr) return "";
   return `## Confirmed Voids
 ${args.voidsStr}`;
 }
 
 // 4. Active Trick Block
 function buildActiveTrickBlock(args: UserPromptTemplateArgs): string {
+  if (!args.activeTrickStatusStr) return "";
   return `## Active Trick
 ${args.activeTrickStatusStr}`;
 }
@@ -104,7 +142,13 @@ function buildFollowingOptionsBlock(args: UserPromptTemplateArgs): string {
 ${args.optionsStr.trim()}`;
 }
 
-// 8. Task Block
+// 8. Kitty Swap Options Block (kitty swap)
+function buildKittySwapOptionsBlock(args: UserPromptTemplateArgs): string {
+  return `## Kitty Swap Options
+${args.optionsStr.trim()}`;
+}
+
+// 9. Task Block
 function buildTaskBlock(args: UserPromptTemplateArgs): string {
   return `## Task
 ${args.taskInstructionStr}
@@ -115,16 +159,20 @@ Reply with JSON ONLY: {"reasoning":"<1-2 concise sentences, maximum 30 words exp
  * Builds the dynamic user prompt using injected state variables.
  */
 export function buildUserPromptTemplate(args: UserPromptTemplateArgs): string {
-  const blocks = args.isLeading
-    ? [
+  let blocks: string[];
+  switch (args.mode) {
+    case PromptMode.Leading:
+      blocks = [
         buildCurrentStateBlock(args),
         buildHistoryBlock(args),
         buildVoidsBlock(args),
         buildHandBlock(args),
         buildLeadOptionsBlock(args),
         buildTaskBlock(args),
-      ]
-    : [
+      ];
+      break;
+    case PromptMode.Following:
+      blocks = [
         buildCurrentStateBlock(args),
         buildHistoryBlock(args),
         buildVoidsBlock(args),
@@ -133,6 +181,16 @@ export function buildUserPromptTemplate(args: UserPromptTemplateArgs): string {
         buildFollowingOptionsBlock(args),
         buildTaskBlock(args),
       ];
+      break;
+    case PromptMode.KittySwap:
+      blocks = [
+        buildCurrentStateBlock(args),
+        buildHandBlock(args),
+        buildKittySwapOptionsBlock(args),
+        buildTaskBlock(args),
+      ];
+      break;
+  }
 
   return blocks.filter(Boolean).join("\n\n") + "\n";
 }

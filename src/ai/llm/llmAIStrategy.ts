@@ -186,6 +186,7 @@ export async function callLLMForDecision(
   const maxAttempts = 2;
   let attempt = 0;
   let errorHint = "";
+  let abortedByApiError = false;
 
   while (attempt < maxAttempts) {
     attempt++;
@@ -262,11 +263,18 @@ export async function callLLMForDecision(
       const remainingHand = [...hand];
       const selectedCards: Card[] = [];
       let mappingFailed = false;
+      let badToken = "";
 
       for (const token of parsedPlay) {
+        if (typeof token !== "string") {
+          badToken = String(token);
+          mappingFailed = true;
+          break;
+        }
         const target = token.trim();
         const idx = remainingHand.findIndex((c) => c.toString() === target);
         if (idx === -1) {
+          badToken = target;
           mappingFailed = true;
           break;
         }
@@ -278,11 +286,11 @@ export async function callLLMForDecision(
         gameLogger.warn("llm_card_mapping_failed", {
           playerId,
           parsedPlay,
+          badToken,
           handSize: hand.length,
         });
 
-        errorHint =
-          'Some cards you selected are not in your hand. Select only cards shown in YOUR HAND, using their exact notation (e.g. "3♣", "10♥", "BJ"). To play a pair you must hold two copies of that card (shown ×2) — do not repeat a card you hold only once.';
+        errorHint = `Your previous play ${JSON.stringify(parsedPlay)} included "${badToken}", which is not available in YOUR HAND (or was repeated more times than you hold it). Select only cards shown in YOUR HAND using exact notation (e.g. "3♣", "10♥", "BJ"); ×2 means you hold a pair.`;
         llmInvalidCardRetries++;
         continue;
       }
@@ -320,7 +328,7 @@ export async function callLLMForDecision(
           error: errorMsg,
         });
 
-        errorHint = `Your play was invalid because: ${errorMsg}. Please select a valid combination of cards from your hand that satisfies the trick follow rules.`;
+        errorHint = `Your previous play [${selectedCards.map((c) => c.toString()).join(", ")}] was invalid because: ${errorMsg}. Select a valid play listed under ## Your Options / ## Lead Options.`;
         llmInvalidCardRetries++;
       }
     } catch (apiError) {
@@ -330,12 +338,13 @@ export async function callLLMForDecision(
         error: apiError instanceof Error ? apiError.message : String(apiError),
       });
       // Immediately abort loop on serious network/API error and use fallback
+      abortedByApiError = true;
       break;
     }
   }
 
   // Either the loop exited on API error or we exhausted all retries
-  const isRetryExhaustion = attempt >= maxAttempts;
+  const isRetryExhaustion = !abortedByApiError;
   if (isRetryExhaustion) {
     llmInvalidCardFallbacks++;
     gameLogger.error("llm_retries_exhausted", {
@@ -404,6 +413,7 @@ export async function callLLMForKittySwap(
   const maxAttempts = 2;
   let attempt = 0;
   let errorHint = "";
+  let abortedByApiError = false;
 
   while (attempt < maxAttempts) {
     attempt++;
@@ -473,11 +483,18 @@ export async function callLLMForKittySwap(
       const remainingHand = [...hand];
       const selectedCards: Card[] = [];
       let mappingFailed = false;
+      let badToken = "";
 
       for (const token of parsedPlay) {
+        if (typeof token !== "string") {
+          badToken = String(token);
+          mappingFailed = true;
+          break;
+        }
         const target = token.trim();
         const idx = remainingHand.findIndex((c) => c.toString() === target);
         if (idx === -1) {
+          badToken = target;
           mappingFailed = true;
           break;
         }
@@ -489,10 +506,10 @@ export async function callLLMForKittySwap(
         gameLogger.warn("llm_kitty_swap_card_mapping_failed", {
           playerId,
           parsedPlay,
+          badToken,
           handSize: hand.length,
         });
-        errorHint =
-          'Some cards you selected are not in your 33-card hand. Select only cards shown in YOUR HAND, using their exact notation (e.g. "3♣", "10♥", "BJ").';
+        errorHint = `Your previous selection ${JSON.stringify(parsedPlay)} included "${badToken}", which is not available in YOUR HAND (or was repeated more times than you hold it). Select exactly 8 cards shown in YOUR HAND using exact notation (e.g. "3♣", "10♥", "BJ").`;
         llmInvalidCardRetries++;
         continue;
       }
@@ -517,6 +534,7 @@ export async function callLLMForKittySwap(
         error: apiError instanceof Error ? apiError.message : String(apiError),
       });
       llmAPIErrorFallbacks++;
+      abortedByApiError = true;
       break;
     }
   }
@@ -537,6 +555,8 @@ export async function callLLMForKittySwap(
   }
 
   recordLLMDuration(Date.now() - decisionStartTime);
-  llmInvalidCardFallbacks++;
+  if (!abortedByApiError) {
+    llmInvalidCardFallbacks++;
+  }
   return fallback;
 }

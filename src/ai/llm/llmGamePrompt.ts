@@ -17,7 +17,9 @@ import {
   buildLeadingOptions,
 } from "./llmPositionDiagnosis";
 import {
+  PromptMode,
   STATIC_LLM_GAME_RULES,
+  STATIC_LLM_KITTY_SWAP_RULES,
   buildUserPromptTemplate,
 } from "./llmPromptTemplates";
 
@@ -176,7 +178,9 @@ function localBuildActiveTrickStatus(
     `- Points in this trick: ${winnerAnalysis.trickPoints} pts`,
   ].join("\n");
 
-  const taskInstructionStr = `Select exactly ${requiredCount} card(s) from the led group (${ledGroupLabel}) using a play listed under ## Your Options.`;
+  // The led group is named in ## Active Trick ("if you hold any") and ## Your
+  // Options; repeating it here would contradict the void/insufficient cases.
+  const taskInstructionStr = `Select exactly ${requiredCount} card(s) using a play listed under ## Your Options.`;
 
   return { activeTrickStatusStr, taskInstructionStr };
 }
@@ -187,7 +191,7 @@ function localBuildActiveTrickStatus(
 function localFormatRecentTricksHistory(gameState: GameState): string {
   const recentTricks = gameState.tricks.slice(-3);
   if (gameState.tricks.length === 0) {
-    return "No tricks completed yet in this round.";
+    return "";
   }
   return recentTricks
     .map((t, idx) => {
@@ -212,6 +216,9 @@ function localFormatRecentTricksHistory(gameState: GameState): string {
  * "no void shown" as "not proven to hold it", not "definitely holds it".
  */
 function localFormatPlayerVoids(voids: Record<string, string[]>): string {
+  if (Object.values(voids).every((suitsList) => suitsList.length === 0)) {
+    return "";
+  }
   const rows = Object.entries(voids)
     .map(
       ([pId, suitsList]) =>
@@ -258,16 +265,53 @@ function localFormatLiveOffSuitPoints(
 }
 
 /**
- * Determines current game phase and endgame alert.
+ * States the points race as a plain fact from the prompted player's side.
  */
-function localFormatGamePhase(handSize: number): string {
-  if (handSize <= 2) {
-    return `Final tricks (${handSize} cards in hand — hold pair/boss for final trick kitty multiplier)`;
+function localFormatScorePressure(
+  isAttackingTeam: boolean,
+  attackingPoints: number,
+): string {
+  const needed = 80 - attackingPoints;
+  if (needed <= 0) {
+    return "the attackers have already reached 80";
+  }
+  return isAttackingTeam
+    ? `you need ${needed} more pts to reach 80`
+    : `the attackers need ${needed} more pts to reach 80`;
+}
+
+/**
+ * Determines current game phase and role-tailored endgame alert.
+ */
+function localFormatGamePhase(
+  handSize: number,
+  isAttackingTeam: boolean,
+  isLeading: boolean,
+  ledCardCount: number,
+): string {
+  const isFinalTrickNow =
+    handSize === 1 || (!isLeading && ledCardCount === handSize);
+  if (isFinalTrickNow) {
+    return isAttackingTeam
+      ? "FINAL TRICK (last play — play your strongest legal play now to win the final-trick kitty multiplier)"
+      : "FINAL TRICK (last play — play your strongest legal play now to block attackers from winning the final-trick kitty multiplier)";
+  }
+  if (handSize === 2) {
+    if (isLeading) {
+      return isAttackingTeam
+        ? "Penultimate trick (2 cards left — NOT the final trick unless you lead a 2-card combo; save your highest card for the final trick if leading a single)"
+        : "Penultimate trick (2 cards left — NOT the final trick unless you lead a 2-card combo; save your highest card to block the final trick if leading a single)";
+    }
+    return isAttackingTeam
+      ? "Penultimate trick (2 cards left, 1-card trick — NOT the final trick yet; 1 trick remains after this — save your highest card for the final trick)"
+      : "Penultimate trick (2 cards left, 1-card trick — NOT the final trick yet; 1 trick remains after this — save your highest card to block the final trick)";
   }
   if (handSize <= 4) {
-    return `Endgame (${handSize} cards in hand — prepare pair/boss for final trick kitty multiplier)`;
+    return isAttackingTeam
+      ? `Endgame (${handSize} cards left — save a pair/boss for final trick kitty multiplier)`
+      : `Endgame (${handSize} cards left — save a pair/boss to block attackers from winning the final trick kitty multiplier)`;
   }
-  return `Midgame (${handSize} cards in hand)`;
+  return "";
 }
 
 /**
@@ -287,7 +331,7 @@ function localFormatPartnerSignals(
       return `${suitLabel} (Trick ${trickNum})`;
     });
 
-  return partnerLeads.length > 0 ? partnerLeads.join(", ") : "no leads yet";
+  return partnerLeads.join(", ");
 }
 
 /**
@@ -331,9 +375,10 @@ export function buildLLMUserPrompt(
       handCards,
       trumpInfo,
       gameContext,
+      voids,
     );
     taskInstructionStr =
-      "Select exactly ONE valid combination of cards from your hand (Single, Pair, Tractor, or unbeatable same-suit Multi-Combo) to lead the trick.";
+      "Select ONE valid lead combination listed under ## Lead Options.";
   } else {
     const status = localBuildActiveTrickStatus(
       gameState,
@@ -360,27 +405,48 @@ export function buildLLMUserPrompt(
   // Point cards still unseen in each off-suit (others' hands or hidden kitty)
   const liveSuitPointsStr = localFormatLiveOffSuitPoints(gameState, handCards);
 
+  const roundProgressStr = `${gameState.tricks.length} tricks played · ${handCards.length} cards left in each of the 4 hands`;
+  const scorePressureStr = localFormatScorePressure(
+    gameContext.isAttackingTeam,
+    gameContext.currentPoints,
+  );
+  const declarerId =
+    trumpInfo.declarerId ??
+    gameState.trumpDeclarationState?.currentDeclaration?.playerId;
+
   const currentPlayer = gameState.players.find((p) => p.id === playerId);
   const teamId = currentPlayer?.team || "A";
   const partnerId = getPartnerId(playerId);
 
   const partnerSignalsStr = localFormatPartnerSignals(gameState, partnerId);
-  const phaseStr = localFormatGamePhase(handCards.length);
+  const ledCardCount =
+    !currentTrick || currentTrick.plays.length === 0
+      ? 0
+      : currentTrick.plays[0].cards.length;
+  const phaseStr = localFormatGamePhase(
+    handCards.length,
+    gameContext.isAttackingTeam,
+    isLeading,
+    ledCardCount,
+  );
 
   const userPrompt = buildUserPromptTemplate({
+    mode: isLeading ? PromptMode.Leading : PromptMode.Following,
     playerId,
     teamId,
     partnerId,
     trumpRank: trumpInfo.trumpRank,
     trumpSuit: trumpInfo.trumpSuit || "None",
+    declarerId,
     isAttacking: gameContext.isAttackingTeam,
     attackingPoints: gameContext.currentPoints,
+    scorePressureStr,
+    roundProgressStr,
     historyStr,
     voidsStr,
     liveSuitPointsStr,
     activeTrickStatusStr,
     handChoicesStr,
-    isLeading,
     optionsStr,
     taskInstructionStr,
     phaseStr,
@@ -409,37 +475,41 @@ export function buildLLMKittySwapUserPrompt(
 
   const optionsStr = buildKittySwapOptions(gameState, playerId, handCards);
   const taskInstructionStr =
-    'Select exactly 8 cards from your 33-card hand to put back into the hidden kitty. Output strictly JSON formatting: { "reasoning": "...", "play": ["card1", "card2", ...] } with exactly 8 card notations from YOUR HAND.';
+    "Select exactly 8 cards from your 33-card hand to bury in the hidden kitty (pick a candidate under ## Kitty Swap Options or choose 8 exact cards from YOUR HAND).";
 
   const currentPlayer = gameState.players.find((p) => p.id === playerId);
   const teamId = currentPlayer?.team || "A";
   const partnerId = getPartnerId(playerId);
 
   const gameContext = createGameContext(gameState, playerId);
+  const scorePressureStr = localFormatScorePressure(
+    gameContext.isAttackingTeam,
+    gameContext.currentPoints,
+  );
+  const declarerId =
+    trumpInfo.declarerId ??
+    gameState.trumpDeclarationState?.currentDeclaration?.playerId;
 
   const userPrompt = buildUserPromptTemplate({
+    mode: PromptMode.KittySwap,
     playerId,
     teamId,
     partnerId,
     trumpRank: trumpInfo.trumpRank,
     trumpSuit: trumpInfo.trumpSuit || "None",
+    declarerId,
     isAttacking: gameContext.isAttackingTeam,
     attackingPoints: gameContext.currentPoints,
-    historyStr: "No tricks played yet (Kitty Swap phase)",
-    voidsStr: "No voids confirmed yet",
+    scorePressureStr,
+    roundProgressStr: "Kitty Swap Phase — 33 cards in hand before burying 8",
     liveSuitPointsStr: localFormatLiveOffSuitPoints(gameState, handCards),
-    activeTrickStatusStr:
-      "Kitty Swap Phase — selecting 8 cards to bury in kitty.",
     handChoicesStr,
-    isLeading: true,
     optionsStr,
     taskInstructionStr,
   });
 
-  const systemPrompt = buildLLMSystemPrompt(gameState);
-
   return {
-    system: systemPrompt,
+    system: STATIC_LLM_KITTY_SWAP_RULES,
     user: userPrompt,
   };
 }

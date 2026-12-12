@@ -192,8 +192,7 @@ When the play is forced or strategically obvious the engine plays it directly an
 - **Config** (`llmConfig.ts`): persisted in `localStorage` under `tractor_llm_config` (no
   env vars). Fields: `enabled`, `apiKey`, `model`, `apiUrl`, `timeoutMs`,
   `applyToPlayers`. `isLLMEnabled()` requires `enabled && apiKey`.
-- **Models** (`llmModels.ts`): default `google/gemini-2.5-flash-lite`; DeepSeek V3,
-  Qwen3 Next 80B, and Llama 3.3 70B also selectable.
+- **Models** (`llmModels.ts`): default `google/gemini-3.5-flash-lite` (via `"default"` sentinel); custom OpenRouter model IDs are also selectable.
 ---
 
 ## Decision Framework
