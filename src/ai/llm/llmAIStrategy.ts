@@ -1,4 +1,5 @@
-import { Card, GameState, PlayerId } from "../../types";
+import { Card, GameContext, GameState, PlayerId } from "../../types";
+import type { CandidateLead } from "../leading/candidateLeadDetection";
 import { gameLogger } from "../../utils/gameLogger";
 import { getLLMConfig, isLLMEnabled, saveLLMConfig } from "./llmConfig";
 import { callOpenRouter, ChatMessage } from "./llmAIClient";
@@ -164,6 +165,8 @@ export async function callLLMForDecision(
   playerId: PlayerId,
   hand: Card[],
   fallback: Card[],
+  precomputedContext?: GameContext,
+  precomputedCandidates?: CandidateLead[],
 ): Promise<Card[]> {
   // If LLM is not enabled, immediately return rule-based fallback
   if (!isLLMEnabled()) {
@@ -192,8 +195,14 @@ export async function callLLMForDecision(
   while (attempt < maxAttempts) {
     attempt++;
     try {
-      // Always build a fresh user prompt — no growing message chain accumulation
-      const prompt = buildLLMUserPrompt(gameState, playerId, hand);
+      // Always build a fresh user prompt — reuse cached perception & candidates (≤ 1 replay per turn)
+      const prompt = buildLLMUserPrompt(
+        gameState,
+        playerId,
+        hand,
+        precomputedContext,
+        precomputedCandidates,
+      );
 
       let userPromptContent = prompt.user;
       if (errorHint) {

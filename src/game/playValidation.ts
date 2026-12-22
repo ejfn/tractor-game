@@ -22,6 +22,7 @@ import {
   detectLeadingMultiCombo,
 } from "./multiComboAnalysis";
 import { validateLeadingMultiCombo } from "./multiComboValidation";
+import { classifyComboType, isMultiComboShape } from "./publicCardTracking";
 
 export const validateMultiComboFollowing = (
   playedCards: Card[],
@@ -207,35 +208,40 @@ export const isValidPlay = (
 
   // If no leading combo, any valid combo is acceptable (including multi-combo)
   if (!leadingCombo) {
-    // STEP 1: Try getComboType first - handles all straight combos
-    const comboType = getComboType(playedCards, trumpInfo);
+    // STEP 1: Classify play (straight combo, MultiCombo, or Invalid)
+    const comboType = classifyComboType(playedCards, trumpInfo);
 
-    if (comboType !== ComboType.Invalid) {
+    if (comboType !== ComboType.Invalid && comboType !== ComboType.MultiCombo) {
       // It's a valid straight combo (Single, Pair, Tractor)
       return true;
     }
 
-    // STEP 2: Only if Invalid, check for multi-combo
-    const multiComboDetection = detectLeadingMultiCombo(playedCards, trumpInfo);
-
-    if (multiComboDetection.isMultiCombo) {
-      gameLogger.debug(
-        "multi_combo_lead",
-        {
-          playerId,
-          cardCount: playedCards.length,
-        },
-        `Player ${playerId} leading multi-combo with ${playedCards.length} cards`,
-      );
-
-      // Use comprehensive validation for multi-combo leads
-      const validation = validateMultiComboLead(
+    // STEP 2: Only if MultiCombo shape, check contextual validity
+    if (comboType === ComboType.MultiCombo) {
+      const multiComboDetection = detectLeadingMultiCombo(
         playedCards,
-        gameState,
-        playerId,
+        trumpInfo,
       );
 
-      return validation.isValid;
+      if (multiComboDetection.isMultiCombo) {
+        gameLogger.debug(
+          "multi_combo_lead",
+          {
+            playerId,
+            cardCount: playedCards.length,
+          },
+          `Player ${playerId} leading multi-combo with ${playedCards.length} cards`,
+        );
+
+        // Use comprehensive validation for multi-combo leads
+        const validation = validateMultiComboLead(
+          playedCards,
+          gameState,
+          playerId,
+        );
+
+        return validation.isValid;
+      }
     }
 
     // STEP 3: Not a valid combo or multi-combo
@@ -243,12 +249,12 @@ export const isValidPlay = (
   }
 
   // Get combo types for following validation
-  const leadingType = getComboType(leadingCombo, trumpInfo);
+  const leadingType = classifyComboType(leadingCombo, trumpInfo);
   const playedType = getComboType(playedCards, trumpInfo);
 
   // Multi-combo following validation
   const leadingDetection =
-    leadingType === ComboType.Invalid
+    leadingType === ComboType.MultiCombo
       ? detectLeadingMultiCombo(leadingCombo, trumpInfo)
       : { isMultiCombo: false };
 
@@ -555,33 +561,39 @@ export function getPlayValidationError(
 
   // If no leading combo, any valid combo is acceptable (including multi-combo)
   if (!leadingCombo) {
-    const comboType = getComboType(playedCards, trumpInfo);
-    if (comboType !== ComboType.Invalid) {
+    const comboType = classifyComboType(playedCards, trumpInfo);
+    if (comboType !== ComboType.Invalid && comboType !== ComboType.MultiCombo) {
       return null; // Valid straight combo
     }
 
-    const multiComboDetection = detectLeadingMultiCombo(playedCards, trumpInfo);
-    if (multiComboDetection.isMultiCombo) {
-      const validation = validateMultiComboLead(
+    if (comboType === ComboType.MultiCombo) {
+      const multiComboDetection = detectLeadingMultiCombo(
         playedCards,
-        gameState,
-        playerId,
+        trumpInfo,
       );
-      if (validation.isValid) {
-        return null;
+      if (multiComboDetection.isMultiCombo) {
+        const validation = validateMultiComboLead(
+          playedCards,
+          gameState,
+          playerId,
+        );
+        if (validation.isValid) {
+          return null;
+        }
+        return `Invalid leading multi-combo: ${validation.invalidReasons.join(", ")}`;
       }
-      return `Invalid leading multi-combo: ${validation.invalidReasons.join(", ")}`;
     }
 
     return "Played cards do not form a valid combination (must be a Single, Pair, Tractor, or a valid unbeatable Multi-Combo).";
   }
 
   // Get combo types for following validation
-  const leadingType = getComboType(leadingCombo, trumpInfo);
+  const leadingType = classifyComboType(leadingCombo, trumpInfo);
 
   // Multi-combo following validation
   const leadingDetection =
-    leadingType === ComboType.Invalid
+    leadingType === ComboType.MultiCombo ||
+    isMultiComboShape(leadingCombo, trumpInfo)
       ? detectLeadingMultiCombo(leadingCombo, trumpInfo)
       : { isMultiCombo: false };
 

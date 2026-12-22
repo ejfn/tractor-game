@@ -14,10 +14,11 @@ import {
   GameContext,
   GameState,
   PlayerId,
-  Trick,
   TrickPosition,
   TrumpInfo,
 } from "../../types";
+import { getScoreUrgencyMultiplier } from "../evScoring";
+import { getMaxBasicCardValue, getOrBuildPerception } from "../perception";
 import { selectCardsByStrategicValue } from "./strategicSelection";
 
 /**
@@ -458,33 +459,24 @@ function makeStrategicTrumpDecision(
   playerId: PlayerId,
   context: GameContext,
 ): MultiComboFollowingResult {
-  // Check if there's already a trump response to beat
-  const currentWinner = getCurrentWinningCombo(gameState.currentTrick);
+  const perception = getOrBuildPerception(context, gameState, playerId);
+  const currentWinner = perception.trick.currentWinnerCards;
   const isCurrentWinnerTrump = currentWinner.some((card) =>
     isTrump(card, trumpInfo),
   );
 
-  // Cost-benefit guard: avoid wasting scarce trumps (>150) or trump tractors on 0-pt non-final tricks
-  const trickPoints = context.trickWinnerAnalysis?.trickPoints ?? 0;
-  const isFinalTrick = gameState.currentTrick?.isFinalTrick ?? false;
+  // Cost-benefit & EV urgency guard for multi-combo trump ruffing
+  const trickPoints = perception.trick.trickPoints;
+  const isFinalTrick = perception.endgame.isFinalTrick;
+  const urgency = getScoreUrgencyMultiplier(perception, trickPoints);
 
-  // Early return: Don't trump/overtrump when teammate is winning safely (including 4th seat,
-  // all-trump hands, or 3rd-seat 0-point non-final tricks — dispose weakest cards instead!)
-  const resolvedIndex = gameState.players.findIndex((p) => p.id === playerId);
-  const currentIndex =
-    resolvedIndex >= 0 ? resolvedIndex : gameState.currentPlayerIndex;
-  const nextPlayerId =
-    gameState.players[(currentIndex + 1) % gameState.players.length]?.id;
-  const nextPlayerTrumpVoid =
-    nextPlayerId !== undefined &&
-    (context.memoryContext.playerMemories?.[nextPlayerId]?.trumpVoid ?? false);
   const teammateSafeFromRuff =
-    context.trickPosition === TrickPosition.Fourth ||
-    !context.memoryContext.nextPlayerVoidLed ||
-    nextPlayerTrumpVoid ||
+    perception.trick.trickPosition === TrickPosition.Fourth ||
+    !perception.trick.nextPlayerVoidLed ||
+    perception.trick.nextPlayerTrumpVoid ||
     (trickPoints === 0 && !isFinalTrick);
 
-  if (context.trickWinnerAnalysis?.isTeammateWinning && teammateSafeFromRuff) {
+  if (perception.trick.isTeammateWinning && teammateSafeFromRuff) {
     return selectCrossSuitDisposal(
       leadingCards,
       playerHand,
@@ -494,10 +486,8 @@ function makeStrategicTrumpDecision(
   }
 
   const isWorthRuffing = (cards: Card[]): boolean => {
-    if (trickPoints > 0 || isFinalTrick) return true;
-    const maxBasic = Math.max(
-      ...cards.map((c) => calculateCardStrategicValue(c, trumpInfo, "basic")),
-    );
+    if (trickPoints > 0 || isFinalTrick || urgency >= 1.5) return true;
+    const maxBasic = getMaxBasicCardValue(cards, trumpInfo);
     const structure = analyzeComboStructure(cards, trumpInfo);
     if (maxBasic > 150 || (structure && structure.tractors > 0)) {
       return false;
@@ -831,18 +821,4 @@ function canBeatLeadingCombo(
 
   // 4. true (can beat) - trump with matching structure always beats non-trump
   return true;
-}
-
-/**
- * Get current winning combo from trick
- */
-function getCurrentWinningCombo(trickData: Trick | null): Card[] {
-  if (!trickData?.winningPlayerId) {
-    return trickData?.plays?.[0]?.cards || [];
-  }
-
-  const winningPlay = trickData.plays?.find(
-    (play) => play.playerId === trickData.winningPlayerId,
-  );
-  return winningPlay ? winningPlay.cards : trickData.plays?.[0]?.cards || [];
 }

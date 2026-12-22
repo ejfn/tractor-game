@@ -1,15 +1,22 @@
+import { getAIMove } from "../../../src/ai/aiLogic";
 import {
   selectCardsByStrategicValue,
   selectComboByStrategicValue,
 } from "../../../src/ai/following/strategicSelection";
+import { calculateCardStrategicValue } from "../../../src/game/cardValue";
 import {
   Card,
   Combo,
   ComboType,
+  GamePhase,
+  JokerType,
+  PlayerId,
   Rank,
   Suit,
   TrumpInfo,
 } from "../../../src/types";
+import { initializeGame } from "../../../src/utils/gameInitialization";
+import { getPlayerById } from "../../helpers/gameStates";
 
 describe("Strategic Selection - Pair Preservation", () => {
   const trumpInfo: TrumpInfo = {
@@ -240,6 +247,162 @@ describe("Strategic Selection - Pair Preservation", () => {
       expect(result).toHaveLength(2);
       expect(result[0].rank).toBe(Rank.King);
       expect(result[1].rank).toBe(Rank.King);
+    });
+  });
+
+  describe("Tier ordering, boss protection, and tractor preservation", () => {
+    test("calculateCardStrategicValue preserves strict tier ordering in all modes", () => {
+      const nonTrumpK = Card.createCard(Suit.Spades, Rank.King, 0);
+      const trumpThree = Card.createCard(Suit.Hearts, Rank.Three, 0);
+      const trumpK = Card.createCard(Suit.Hearts, Rank.King, 0);
+      const trumpTen = Card.createCard(Suit.Hearts, Rank.Ten, 0);
+      const offRankTwo = Card.createCard(Suit.Spades, Rank.Two, 0);
+      const nonTrumpSix = Card.createCard(Suit.Spades, Rank.Six, 0);
+
+      expect(
+        calculateCardStrategicValue(nonTrumpK, trumpInfo, "strategic"),
+      ).toBeLessThan(
+        calculateCardStrategicValue(trumpThree, trumpInfo, "strategic"),
+      );
+      expect(
+        calculateCardStrategicValue(trumpK, trumpInfo, "strategic"),
+      ).toBeLessThan(
+        calculateCardStrategicValue(offRankTwo, trumpInfo, "strategic"),
+      );
+      expect(
+        calculateCardStrategicValue(nonTrumpSix, trumpInfo, "contribute"),
+      ).toBeLessThan(
+        calculateCardStrategicValue(trumpTen, trumpInfo, "contribute"),
+      );
+    });
+
+    test("never discards Big Joker to save 3-3 and following never forfeits A-A for 3", () => {
+      const handWithBJ = [
+        Card.createJoker(JokerType.Big, 0),
+        Card.createCard(Suit.Clubs, Rank.Three, 0),
+        Card.createCard(Suit.Clubs, Rank.Three, 1),
+      ];
+      const disposed = selectCardsByStrategicValue(
+        handWithBJ,
+        trumpInfo,
+        "strategic",
+        "lowest",
+        1,
+      );
+      expect(disposed[0].joker).toBeUndefined();
+
+      const state = initializeGame();
+      state.gamePhase = GamePhase.Playing;
+      state.trumpInfo = trumpInfo;
+      state.currentPlayerIndex = 1;
+      state.currentTrick = {
+        plays: [
+          {
+            playerId: PlayerId.Human,
+            cards: [Card.createCard(Suit.Spades, Rank.King, 0)],
+          },
+        ],
+        winningPlayerId: PlayerId.Human,
+        points: 10,
+        isFinalTrick: false,
+      };
+      getPlayerById(state, PlayerId.Bot1).hand = [
+        Card.createCard(Suit.Spades, Rank.Three, 0),
+        Card.createCard(Suit.Spades, Rank.Ace, 0),
+        Card.createCard(Suit.Spades, Rank.Ace, 1),
+      ];
+      const aiMove = getAIMove(state, PlayerId.Bot1);
+      expect(aiMove).toHaveLength(1);
+      expect(aiMove[0].rank).toBe(Rank.Ace);
+    });
+
+    test("highest never penalizes pairs; strategic lowest protects boss A; contribute lowest breaks 5-5; 3-pair tractor keeps 66-77 over KK", () => {
+      const highest = selectCardsByStrategicValue(
+        [
+          Card.createCard(Suit.Spades, Rank.Three, 0),
+          Card.createCard(Suit.Spades, Rank.Ace, 0),
+          Card.createCard(Suit.Spades, Rank.Ace, 1),
+        ],
+        trumpInfo,
+        "basic",
+        "highest",
+        1,
+      );
+      expect(highest[0].rank).toBe(Rank.Ace);
+
+      const disposal = selectCardsByStrategicValue(
+        [
+          Card.createCard(Suit.Spades, Rank.Ace, 0),
+          Card.createCard(Suit.Clubs, Rank.Three, 0),
+          Card.createCard(Suit.Clubs, Rank.Three, 1),
+        ],
+        trumpInfo,
+        "strategic",
+        "lowest",
+        1,
+      );
+      expect(disposal[0].suit).toBe(Suit.Clubs);
+      expect(disposal[0].rank).toBe(Rank.Three);
+
+      const contribute = selectCardsByStrategicValue(
+        [
+          Card.createCard(Suit.Spades, Rank.Four, 0),
+          Card.createCard(Suit.Spades, Rank.Five, 0),
+          Card.createCard(Suit.Spades, Rank.Five, 1),
+        ],
+        trumpInfo,
+        "contribute",
+        "lowest",
+        1,
+      );
+      expect(contribute[0].rank).toBe(Rank.Five);
+
+      const p66 = {
+        type: ComboType.Pair,
+        cards: [
+          Card.createCard(Suit.Spades, Rank.Six, 0),
+          Card.createCard(Suit.Spades, Rank.Six, 1),
+        ],
+        suit: Suit.Spades,
+        value: 0,
+      };
+      const p77 = {
+        type: ComboType.Pair,
+        cards: [
+          Card.createCard(Suit.Spades, Rank.Seven, 0),
+          Card.createCard(Suit.Spades, Rank.Seven, 1),
+        ],
+        suit: Suit.Spades,
+        value: 0,
+      };
+      const p99 = {
+        type: ComboType.Pair,
+        cards: [
+          Card.createCard(Suit.Spades, Rank.Nine, 0),
+          Card.createCard(Suit.Spades, Rank.Nine, 1),
+        ],
+        suit: Suit.Spades,
+        value: 0,
+      };
+      const pKK = {
+        type: ComboType.Pair,
+        cards: [
+          Card.createCard(Suit.Spades, Rank.King, 0),
+          Card.createCard(Suit.Spades, Rank.King, 1),
+        ],
+        suit: Suit.Spades,
+        value: 0,
+      };
+      const tractorFollow = selectComboByStrategicValue(
+        [p66, p77, p99, pKK],
+        trumpInfo,
+        "strategic",
+        "lowest",
+        3,
+        [...p66.cards, ...p77.cards, ...p99.cards, ...pKK.cards],
+      );
+      expect(tractorFollow.every((c) => c.rank !== Rank.King)).toBe(true);
+      expect(tractorFollow).toHaveLength(6);
     });
   });
 });

@@ -1,4 +1,8 @@
-import { compareCards } from "../../src/game/cardComparison";
+import {
+  canBeatCombo,
+  compareCards,
+  compareTrumpMultiCombos,
+} from "../../src/game/cardComparison";
 import { Card, Rank, Suit } from "../../src/types";
 
 describe("Card Comparison Tests", () => {
@@ -110,6 +114,73 @@ describe("Card Comparison Tests", () => {
         skippedTrumpInfo,
       );
       expect(twoHeartsComparison).toBeGreaterThan(0); // 2♥ (trump rank) beats 4♥ (regular)
+    });
+  });
+
+  describe("Tractor & trump multi-combo ordering", () => {
+    test("canBeatCombo is independent of ascending vs descending tractor order", () => {
+      const kqDesc = [
+        Card.createCard(Suit.Spades, Rank.King, 0),
+        Card.createCard(Suit.Spades, Rank.King, 1),
+        Card.createCard(Suit.Spades, Rank.Queen, 0),
+        Card.createCard(Suit.Spades, Rank.Queen, 1),
+      ];
+      const akAsc = [
+        Card.createCard(Suit.Spades, Rank.King, 0),
+        Card.createCard(Suit.Spades, Rank.King, 1),
+        Card.createCard(Suit.Spades, Rank.Ace, 0),
+        Card.createCard(Suit.Spades, Rank.Ace, 1),
+      ];
+      expect(canBeatCombo(akAsc, kqDesc, trumpInfo)).toBe(true);
+      expect(canBeatCombo(kqDesc, akAsc, trumpInfo)).toBe(false);
+      expect(canBeatCombo([], kqDesc, trumpInfo)).toBe(false);
+    });
+
+    test("compareTrumpMultiCombos compares longest tractor length before highest rank", () => {
+      const leadingCards = [
+        Card.createCard(Suit.Spades, Rank.Three, 0),
+        Card.createCard(Suit.Spades, Rank.Three, 1),
+        Card.createCard(Suit.Spades, Rank.Four, 0),
+        Card.createCard(Suit.Spades, Rank.Four, 1),
+        Card.createCard(Suit.Spades, Rank.Eight, 0),
+        Card.createCard(Suit.Spades, Rank.Eight, 1),
+        Card.createCard(Suit.Spades, Rank.Nine, 0),
+        Card.createCard(Suit.Spades, Rank.Nine, 1),
+        Card.createCard(Suit.Spades, Rank.Jack, 0),
+        Card.createCard(Suit.Spades, Rank.King, 0),
+      ];
+      const winningTrump = [
+        Card.createCard(Suit.Hearts, Rank.Eight, 0),
+        Card.createCard(Suit.Hearts, Rank.Eight, 1),
+        Card.createCard(Suit.Hearts, Rank.Nine, 0),
+        Card.createCard(Suit.Hearts, Rank.Nine, 1),
+        Card.createCard(Suit.Hearts, Rank.Jack, 0),
+        Card.createCard(Suit.Hearts, Rank.Jack, 1),
+        Card.createCard(Suit.Hearts, Rank.Queen, 0),
+        Card.createCard(Suit.Hearts, Rank.Queen, 1),
+        Card.createCard(Suit.Hearts, Rank.Three, 0),
+        Card.createCard(Suit.Hearts, Rank.Four, 0),
+      ];
+      const longerTractorResponse = [
+        Card.createCard(Suit.Hearts, Rank.Four, 0),
+        Card.createCard(Suit.Hearts, Rank.Four, 1),
+        Card.createCard(Suit.Hearts, Rank.Five, 0),
+        Card.createCard(Suit.Hearts, Rank.Five, 1),
+        Card.createCard(Suit.Hearts, Rank.Six, 0),
+        Card.createCard(Suit.Hearts, Rank.Six, 1),
+        Card.createCard(Suit.Hearts, Rank.King, 0),
+        Card.createCard(Suit.Hearts, Rank.King, 1),
+        Card.createCard(Suit.Hearts, Rank.Ace, 0),
+        Card.createCard(Suit.Hearts, Rank.Ace, 1),
+      ];
+      expect(
+        compareTrumpMultiCombos(
+          longerTractorResponse,
+          winningTrump,
+          trumpInfo,
+          leadingCards,
+        ),
+      ).toBe(true);
     });
   });
 });

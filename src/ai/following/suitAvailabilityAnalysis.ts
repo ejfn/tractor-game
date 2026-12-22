@@ -1,3 +1,4 @@
+import { findPairsInCardList } from "../../game/publicCardTracking";
 import { calculateCardStrategicValue, isTrump } from "../../game/cardValue";
 import { getComboType } from "../../game/comboDetection";
 import { findAllTractors } from "../../game/tractorLogic";
@@ -252,25 +253,11 @@ function findStrictValidCombos(
  * Find all pairs in the available cards (identical cards only)
  */
 function findPairsInCards(cards: Card[], trumpInfo: TrumpInfo): Combo[] {
-  const pairs: Combo[] = [];
-  const seen = new Set<string>();
-
-  for (let i = 0; i < cards.length; i++) {
-    if (seen.has(cards[i].commonId)) continue;
-    for (let j = i + 1; j < cards.length; j++) {
-      if (cards[i].commonId === cards[j].commonId) {
-        pairs.push({
-          type: ComboType.Pair,
-          cards: [cards[i], cards[j]],
-          value: calculateComboValue([cards[i], cards[j]], trumpInfo),
-        });
-        seen.add(cards[i].commonId);
-        break;
-      }
-    }
-  }
-
-  return pairs;
+  return findPairsInCardList(cards).map((pairCards) => ({
+    type: ComboType.Pair,
+    cards: pairCards,
+    value: calculateComboValue(pairCards, trumpInfo),
+  }));
 }
 
 /**

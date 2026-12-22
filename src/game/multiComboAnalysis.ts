@@ -75,7 +75,8 @@ function findOptimalComboDecomposition(
 
   const sortedCombos = [...allCombos].sort((a, b) => {
     // Sort by combo type priority: Tractor > Pair > Single
-    const typePriority = {
+    const typePriority: Record<ComboType, number> = {
+      [ComboType.MultiCombo]: 4,
       [ComboType.Tractor]: 3,
       [ComboType.Pair]: 2,
       [ComboType.Single]: 1,

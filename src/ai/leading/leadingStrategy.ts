@@ -1,28 +1,127 @@
-import { Card, GameState, PlayerId } from "../../types";
+import { Card, GameContext, GameState, PlayerId } from "../../types";
 import { gameLogger } from "../../utils/gameLogger";
-import { detectCandidateLeads } from "./candidateLeadDetection";
-import { collectLeadingContext } from "./leadingContext";
-import { scoreNonTrumpLead, scoreTrumpLead } from "./leadingScoring";
+import { createGameContext } from "../aiGameContext";
 import {
   callLLMForDecision,
   logLLMShortcut,
   simulateLLMLatency,
 } from "../llm/llmAIStrategy";
+import { getOrBuildPerception } from "../perception";
+import { CandidateLead, detectCandidateLeads } from "./candidateLeadDetection";
+import { LeadingContext, collectLeadingContext } from "./leadingContext";
+import {
+  ScoringResult,
+  scoreNonTrumpLead,
+  scoreTrumpLead,
+} from "./leadingScoring";
 
 /**
- * Leading Strategy - Scoring-based leading logic
+ * Leading Strategy - Unified EV-based leading logic.
  *
- * Implements a unified scoring-based leading strategy that evaluates
- * all possible candidate leads and selects the highest scoring option.
+ * Trump and non-trump candidates compete directly on the same EV scale
+ * (no rigid `bestNonTrump.score > 15` gate). Both sync and async paths share
+ * a single `AIPerception` snapshot (≤ 1 history replay per turn).
  */
 
+interface ScoredCandidate {
+  candidate: CandidateLead;
+  result: ScoringResult;
+}
+
+interface LeadingEvaluation {
+  gameContext: GameContext;
+  leadingContext: LeadingContext;
+  candidates: CandidateLead[];
+  scoredAll: ScoredCandidate[];
+  bestNonTrump: ScoredCandidate | null;
+  bestTrump: ScoredCandidate | null;
+  selected: ScoredCandidate | null;
+  decisionPath: string;
+}
+
+function evaluateLeadingCandidates(
+  gameState: GameState,
+  playerId: PlayerId,
+  precomputedContext?: GameContext,
+): LeadingEvaluation | null {
+  const currentPlayer = gameState.players.find((p) => p.id === playerId);
+  if (!currentPlayer) {
+    throw new Error("No current player found");
+  }
+
+  const trumpInfo = gameState.trumpInfo;
+  const gameContext =
+    precomputedContext ?? createGameContext(gameState, playerId);
+  const perception = getOrBuildPerception(gameContext, gameState, playerId);
+
+  // 1. Detect all possible candidate leads using cached perception
+  const candidates = detectCandidateLeads(
+    currentPlayer.hand,
+    gameState,
+    playerId,
+    trumpInfo,
+    perception,
+  );
+
+  if (candidates.length === 0) {
+    return null;
+  }
+
+  // 2. Collect leading context from the exact same cached perception
+  const leadingContext = collectLeadingContext(
+    gameState,
+    playerId,
+    gameContext,
+  );
+
+  // 3. Score ALL candidates (trump + non-trump) on the unified EV scale
+  const scoredAll: ScoredCandidate[] = candidates
+    .map((candidate) => ({
+      candidate,
+      result: candidate.metadata.isTrump
+        ? scoreTrumpLead(candidate, trumpInfo, leadingContext)
+        : scoreNonTrumpLead(candidate, trumpInfo, leadingContext),
+    }))
+    .sort((a, b) => b.result.score - a.result.score);
+
+  const bestNonTrump =
+    scoredAll.find((s) => !s.candidate.metadata.isTrump) ?? null;
+  const bestTrump = scoredAll.find((s) => s.candidate.metadata.isTrump) ?? null;
+  const selected = scoredAll[0] ?? null;
+
+  let decisionPath = "overall_best_ev";
+  if (selected) {
+    if (bestNonTrump && bestTrump) {
+      decisionPath = selected.candidate.metadata.isTrump
+        ? "trump_best_ev"
+        : "non_trump_best_ev";
+    } else if (bestNonTrump) {
+      decisionPath = "non_trump_only";
+    } else if (bestTrump) {
+      decisionPath = "trump_only";
+    }
+  }
+
+  return {
+    gameContext,
+    leadingContext,
+    candidates,
+    scoredAll,
+    bestNonTrump,
+    bestTrump,
+    selected,
+    decisionPath,
+  };
+}
+
 /**
- * SCORING-BASED LEADING STRATEGY
- * Main entry point for all leading play decisions
+ * EV-BASED LEADING STRATEGY
+ * Main synchronous entry point for all leading play decisions.
  */
 export function selectLeadingPlay(
   gameState: GameState,
   playerId?: PlayerId,
+  precomputedContext?: GameContext,
 ): Card[] {
   const currentPlayer = playerId
     ? gameState.players.find((p) => p.id === playerId)
@@ -31,18 +130,13 @@ export function selectLeadingPlay(
     throw new Error("No current player found");
   }
 
-  const trumpInfo = gameState.trumpInfo;
-
-  // 1. Detect all possible candidate leads
-  const candidates = detectCandidateLeads(
-    currentPlayer.hand,
+  const evaluation = evaluateLeadingCandidates(
     gameState,
     currentPlayer.id,
-    trumpInfo,
+    precomputedContext,
   );
 
-  if (candidates.length === 0) {
-    // Fallback: select first card from hand
+  if (!evaluation) {
     gameLogger.warn("no_candidate_leads_found", {
       player: currentPlayer.id,
       handSize: currentPlayer.hand.length,
@@ -51,88 +145,45 @@ export function selectLeadingPlay(
     return currentPlayer.hand.length > 0 ? [currentPlayer.hand[0]] : [];
   }
 
-  // 2. Collect leading context for scoring
-  const context = collectLeadingContext(gameState, currentPlayer.id);
+  const {
+    candidates,
+    scoredAll,
+    bestNonTrump,
+    bestTrump,
+    selected,
+    decisionPath,
+    leadingContext,
+  } = evaluation;
 
-  // 3. Score all candidates and separate by trump/non-trump
-  const nonTrumpCandidates = candidates
-    .filter((candidate) => !candidate.metadata.isTrump)
-    .map((candidate) => ({
-      candidate,
-      result: scoreNonTrumpLead(candidate, trumpInfo, context),
-    }))
-    .sort((a, b) => b.result.score - a.result.score);
-
-  const trumpCandidates = candidates
-    .filter((candidate) => candidate.metadata.isTrump)
-    .map((candidate) => ({
-      candidate,
-      result: scoreTrumpLead(candidate, trumpInfo, context),
-    }))
-    .sort((a, b) => b.result.score - a.result.score);
-
-  const bestNonTrump =
-    nonTrumpCandidates.length > 0 ? nonTrumpCandidates[0] : null;
-  const bestTrump = trumpCandidates.length > 0 ? trumpCandidates[0] : null;
-
-  // 4. Apply decision logic to select best candidate
-  let selectedCandidate = bestNonTrump || bestTrump; // fallback to overall best
-  let decisionPath = "overall_best";
-
-  if (bestNonTrump != null && bestTrump != null) {
-    // Both trump and non-trump options available
-    if (bestNonTrump.result.score > 15) {
-      // Non-trump is good enough
-      selectedCandidate = bestNonTrump;
-      decisionPath = "non_trump_good";
-    } else if (bestTrump.result.score > -10) {
-      // Non-trump too low, trump is acceptable
-      selectedCandidate = bestTrump;
-      decisionPath = "trump_selected";
-    } else {
-      // Both are poor, use non-trump as fallback
-      selectedCandidate = bestNonTrump;
-      decisionPath = "non_trump_fallback";
-    }
-  } else if (bestNonTrump != null) {
-    // Only non-trump available
-    selectedCandidate = bestNonTrump;
-    decisionPath = "non_trump_only";
-  } else if (bestTrump != null) {
-    // Only trump available
-    selectedCandidate = bestTrump;
-    decisionPath = "trump_only";
-  }
-
-  // 5. Log decision for analysis
   gameLogger.debug("ai_leading_decision", {
-    decisionPoint: "scoring_based_leading",
+    decisionPoint: "ev_based_leading",
     player: currentPlayer.id,
-    decision: selectedCandidate?.candidate.cards,
-    score: selectedCandidate?.result.score,
-    reasoning: selectedCandidate?.result.reasoning,
+    decision: selected?.candidate.cards,
+    score: selected?.result.score,
+    reasoning: selected?.result.reasoning,
     context: {
       totalCandidates: candidates.length,
       decisionPath,
-      nonTrumpCount: nonTrumpCandidates.length,
-      trumpCount: trumpCandidates.length,
-      bestNonTrumpScore: bestNonTrump?.result.score || 0,
-      bestTrumpScore: bestTrump?.result.score || 0,
-      isAttackingTeam: context.isAttackingTeam,
+      nonTrumpCount: scoredAll.filter((s) => !s.candidate.metadata.isTrump)
+        .length,
+      trumpCount: scoredAll.filter((s) => s.candidate.metadata.isTrump).length,
+      bestNonTrumpScore: bestNonTrump?.result.score ?? 0,
+      bestTrumpScore: bestTrump?.result.score ?? 0,
+      isAttackingTeam: leadingContext.isAttackingTeam,
     },
   });
 
-  return selectedCandidate?.candidate.cards || [];
+  return selected?.candidate.cards ?? [];
 }
 
 /**
- * Async leading strategy — same scoring as selectLeadingPlay, but at genuinely
- * ambiguous decision points it delegates to the LLM for a strategic pick.
- * The rule-based best candidate is always computed first and used as fallback.
+ * Async leading strategy — same EV scoring as `selectLeadingPlay`, reusing the
+ * single `GameContext`/`AIPerception` and precomputed candidates for the LLM call.
  */
 export async function selectLeadingPlayAsync(
   gameState: GameState,
   playerIdOverride?: PlayerId,
+  precomputedContext?: GameContext,
 ): Promise<Card[]> {
   const currentPlayer = playerIdOverride
     ? gameState.players.find((p) => p.id === playerIdOverride)
@@ -142,17 +193,13 @@ export async function selectLeadingPlayAsync(
   }
 
   const playerId = currentPlayer.id;
-  const trumpInfo = gameState.trumpInfo;
-
-  // 1. Detect all possible candidate leads
-  const candidates = detectCandidateLeads(
-    currentPlayer.hand,
+  const evaluation = evaluateLeadingCandidates(
     gameState,
     playerId,
-    trumpInfo,
+    precomputedContext,
   );
 
-  if (candidates.length === 0) {
+  if (!evaluation) {
     gameLogger.warn("no_candidate_leads_found", {
       player: playerId,
       handSize: currentPlayer.hand.length,
@@ -161,72 +208,38 @@ export async function selectLeadingPlayAsync(
     return currentPlayer.hand.length > 0 ? [currentPlayer.hand[0]] : [];
   }
 
-  // 2. Collect context and score all candidates
-  const context = collectLeadingContext(gameState, playerId);
+  const {
+    gameContext,
+    candidates,
+    scoredAll,
+    bestNonTrump,
+    bestTrump,
+    selected,
+    decisionPath,
+    leadingContext,
+  } = evaluation;
 
-  const nonTrumpCandidates = candidates
-    .filter((candidate) => !candidate.metadata.isTrump)
-    .map((candidate) => ({
-      candidate,
-      result: scoreNonTrumpLead(candidate, trumpInfo, context),
-    }))
-    .sort((a, b) => b.result.score - a.result.score);
-
-  const trumpCandidates = candidates
-    .filter((candidate) => candidate.metadata.isTrump)
-    .map((candidate) => ({
-      candidate,
-      result: scoreTrumpLead(candidate, trumpInfo, context),
-    }))
-    .sort((a, b) => b.result.score - a.result.score);
-
-  const bestNonTrump =
-    nonTrumpCandidates.length > 0 ? nonTrumpCandidates[0] : null;
-  const bestTrump = trumpCandidates.length > 0 ? trumpCandidates[0] : null;
-
-  // 3. Pick the rule-based winner (same logic as sync version)
-  let rulesBasedPick = bestNonTrump ?? bestTrump;
-  let decisionPath = "overall_best";
-
-  if (bestNonTrump !== null && bestTrump !== null) {
-    if (bestNonTrump.result.score > 15) {
-      rulesBasedPick = bestNonTrump;
-      decisionPath = "non_trump_good";
-    } else if (bestTrump.result.score > -10) {
-      rulesBasedPick = bestTrump;
-      decisionPath = "trump_selected";
-    } else {
-      rulesBasedPick = bestNonTrump;
-      decisionPath = "non_trump_fallback";
-    }
-  } else if (bestNonTrump !== null) {
-    decisionPath = "non_trump_only";
-  } else if (bestTrump !== null) {
-    decisionPath = "trump_only";
-  }
-
-  const fallbackCards = rulesBasedPick?.candidate.cards ?? [];
+  const fallbackCards = selected?.candidate.cards ?? [];
 
   gameLogger.debug("ai_leading_decision", {
-    decisionPoint: "scoring_based_leading",
+    decisionPoint: "ev_based_leading",
     player: playerId,
     decision: fallbackCards,
-    score: rulesBasedPick?.result.score,
-    reasoning: rulesBasedPick?.result.reasoning,
+    score: selected?.result.score,
+    reasoning: selected?.result.reasoning,
     context: {
       totalCandidates: candidates.length,
       decisionPath,
-      nonTrumpCount: nonTrumpCandidates.length,
-      trumpCount: trumpCandidates.length,
-      bestNonTrumpScore: bestNonTrump?.result.score || 0,
-      bestTrumpScore: bestTrump?.result.score || 0,
-      isAttackingTeam: context.isAttackingTeam,
+      nonTrumpCount: scoredAll.filter((s) => !s.candidate.metadata.isTrump)
+        .length,
+      trumpCount: scoredAll.filter((s) => s.candidate.metadata.isTrump).length,
+      bestNonTrumpScore: bestNonTrump?.result.score ?? 0,
+      bestTrumpScore: bestTrump?.result.score ?? 0,
+      isAttackingTeam: leadingContext.isAttackingTeam,
     },
   });
 
-  // 4. Clear decision shortcuts — skip the LLM
-  if (rulesBasedPick) {
-    // Shortcut: Only one candidate — nothing to choose
+  if (selected) {
     if (candidates.length === 1) {
       await logLLMShortcut(
         "llm_adaptive_shortcut_lead_single_candidate",
@@ -240,7 +253,6 @@ export async function selectLeadingPlayAsync(
     return currentPlayer.hand.length > 0 ? [currentPlayer.hand[0]] : [];
   }
 
-  // 5. Ambiguous lead — engage LLM
   gameLogger.debug("llm_leading_decision", {
     playerId,
     candidateCount: candidates.length,
@@ -252,5 +264,7 @@ export async function selectLeadingPlayAsync(
     playerId,
     currentPlayer.hand,
     fallbackCards,
+    gameContext,
+    candidates,
   );
 }

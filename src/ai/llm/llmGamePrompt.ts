@@ -2,15 +2,15 @@ import {
   Card,
   GameState,
   GameContext,
-  MemoryContext,
   PlayerId,
   getPartnerId,
   TrumpInfo,
   Suit,
-  Rank,
 } from "../../types";
 import { sortCards } from "../../utils/cardSorting";
 import { createGameContext } from "../aiGameContext";
+import type { CandidateLead } from "../leading/candidateLeadDetection";
+import { AIPerception, getOrBuildPerception } from "../perception";
 import {
   buildFollowingOptions,
   buildKittySwapOptions,
@@ -24,16 +24,14 @@ import {
 } from "./llmPromptTemplates";
 
 /**
- * Projects the engine's per-player void memory into the string shape the prompt
- * consumes: off-suit voids by name plus "Trump Group" when a player is out of
- * trump. Reusing MemoryContext keeps the LLM path on the same void detection as
- * the rule-based AI (which also accounts for the in-progress trick).
+ * Projects the engine's per-player void perception into the string shape the
+ * prompt consumes: off-suit voids by name plus "Trump Group" when out of trump.
  */
-function localVoidsFromMemory(
-  memoryContext: MemoryContext,
+function localVoidsFromPerception(
+  perception: AIPerception,
 ): Record<string, string[]> {
   const voids: Record<string, string[]> = {};
-  Object.values(memoryContext.playerMemories).forEach((pm) => {
+  Object.values(perception.players).forEach((pm) => {
     const suits = Array.from(pm.suitVoids).map((s) => `${s}`);
     voids[pm.playerId] = [
       ...suits,
@@ -229,38 +227,14 @@ function localFormatPlayerVoids(voids: Record<string, string[]>): string {
 }
 
 /**
- * Sums the point-card value still unseen in each non-trump suit — points not
- * yet played and not in this player's hand, so they sit in another hand or the
- * hidden kitty. Counts both deck copies (50 pts/suit: 2×5 + 2×10 + 2×K, minus
- * any point rank the trump rank promotes into the trump group). A reference
- * upper bound on what the suit can still yield, not an exact figure.
+ * Formats the point-card value still unseen in each non-trump suit directly
+ * from the cached `AIPerception` snapshot (accounting for trump-rank promotion,
+ * No-Trump, own hand, and banker-only kitty visibility).
  */
-function localFormatLiveOffSuitPoints(
-  gameState: GameState,
-  handCards: Card[],
-): string {
-  const { trumpInfo } = gameState;
-
-  let suitTotal = 50;
-  if (trumpInfo.trumpRank === Rank.Five) suitTotal -= 10;
-  else if (trumpInfo.trumpRank === Rank.Ten) suitTotal -= 20;
-  else if (trumpInfo.trumpRank === Rank.King) suitTotal -= 20;
-
-  // Every card this player can already account for (played + on table + hand).
-  const seen: Card[] = [
-    ...gameState.tricks.flatMap((t) => t.plays.flatMap((pl) => pl.cards)),
-    ...(gameState.currentTrick?.plays.flatMap((pl) => pl.cards) ?? []),
-    ...handCards,
-  ];
-
+function localFormatLiveOffSuitPoints(perception: AIPerception): string {
   const parts = [Suit.Spades, Suit.Hearts, Suit.Clubs, Suit.Diamonds]
-    .filter((suit) => suit !== trumpInfo.trumpSuit)
-    .map((suit) => {
-      const seenPts = seen
-        .filter((c) => !c.isTrump(trumpInfo) && c.suit === suit)
-        .reduce((sum, c) => sum + c.points, 0);
-      return `${suit} ${Math.max(0, suitTotal - seenPts)}`;
-    });
+    .filter((suit) => suit !== perception.trumpInfo.trumpSuit)
+    .map((suit) => `${suit} ${perception.unseenPointsBySuit.get(suit) ?? 0}`);
   return parts.join(" · ");
 }
 
@@ -317,21 +291,13 @@ function localFormatGamePhase(
 /**
  * Summarizes teammate's historical leads and initiative across the round.
  */
-function localFormatPartnerSignals(
-  gameState: GameState,
-  partnerId: string,
-): string {
-  const partnerLeads = gameState.tricks
-    .filter((t) => t.plays[0]?.playerId === partnerId)
-    .map((t) => {
-      const trickNum = gameState.tricks.indexOf(t) + 1;
-      const leadCards = t.plays[0].cards;
-      const isTrump = leadCards[0]?.isTrump(gameState.trumpInfo);
-      const suitLabel = isTrump ? "Trump" : `${leadCards[0]?.suit}`;
-      return `${suitLabel} (Trick ${trickNum})`;
-    });
-
-  return partnerLeads.join(", ");
+function localFormatPartnerSignals(perception: AIPerception): string {
+  return perception.partnerLeadSignals
+    .map(
+      (sig) =>
+        `${sig.isTrump ? "Trump" : sig.suit} (Trick ${sig.trickIndex + 1})`,
+    )
+    .join(", ");
 }
 
 /**
@@ -348,6 +314,8 @@ export function buildLLMUserPrompt(
   gameState: GameState,
   playerId: PlayerId,
   handCards: Card[],
+  precomputedContext?: GameContext,
+  precomputedCandidates?: CandidateLead[],
 ): { system: string; user: string } {
   const trumpInfo = gameState.trumpInfo;
   const sortedHand = sortCards(handCards, trumpInfo);
@@ -355,10 +323,11 @@ export function buildLLMUserPrompt(
   // Build the hand display
   const handChoicesStr = localBuildHandDisplay(sortedHand, trumpInfo);
 
-  // Build the engine's game context once — single source for trick-winner
-  // analysis and per-player void memory (shared with the rule-based AI).
-  const gameContext = createGameContext(gameState, playerId);
-  const voids = localVoidsFromMemory(gameContext.memoryContext);
+  // Reuse cached GameContext / AIPerception when provided (≤ 1 history replay per turn).
+  const gameContext =
+    precomputedContext ?? createGameContext(gameState, playerId);
+  const perception = getOrBuildPerception(gameContext, gameState, playerId);
+  const voids = localVoidsFromPerception(perception);
 
   // Determine current trick state
   const currentTrick = gameState.currentTrick;
@@ -376,6 +345,7 @@ export function buildLLMUserPrompt(
       trumpInfo,
       gameContext,
       voids,
+      precomputedCandidates,
     );
     taskInstructionStr =
       "Select ONE valid lead combination listed under ## Lead Options.";
@@ -403,7 +373,7 @@ export function buildLLMUserPrompt(
   const voidsStr = localFormatPlayerVoids(voids);
 
   // Point cards still unseen in each off-suit (others' hands or hidden kitty)
-  const liveSuitPointsStr = localFormatLiveOffSuitPoints(gameState, handCards);
+  const liveSuitPointsStr = localFormatLiveOffSuitPoints(perception);
 
   const roundProgressStr = `${gameState.tricks.length} tricks played · ${handCards.length} cards left in each of the 4 hands`;
   const scorePressureStr = localFormatScorePressure(
@@ -418,7 +388,7 @@ export function buildLLMUserPrompt(
   const teamId = currentPlayer?.team || "A";
   const partnerId = getPartnerId(playerId);
 
-  const partnerSignalsStr = localFormatPartnerSignals(gameState, partnerId);
+  const partnerSignalsStr = localFormatPartnerSignals(perception);
   const ledCardCount =
     !currentTrick || currentTrick.plays.length === 0
       ? 0
@@ -482,6 +452,7 @@ export function buildLLMKittySwapUserPrompt(
   const partnerId = getPartnerId(playerId);
 
   const gameContext = createGameContext(gameState, playerId);
+  const perception = getOrBuildPerception(gameContext, gameState, playerId);
   const scorePressureStr = localFormatScorePressure(
     gameContext.isAttackingTeam,
     gameContext.currentPoints,
@@ -502,7 +473,7 @@ export function buildLLMKittySwapUserPrompt(
     attackingPoints: gameContext.currentPoints,
     scorePressureStr,
     roundProgressStr: "Kitty Swap Phase — 33 cards in hand before burying 8",
-    liveSuitPointsStr: localFormatLiveOffSuitPoints(gameState, handCards),
+    liveSuitPointsStr: localFormatLiveOffSuitPoints(perception),
     handChoicesStr,
     optionsStr,
     taskInstructionStr,

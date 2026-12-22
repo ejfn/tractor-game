@@ -82,7 +82,7 @@ describe("1st Player Strategy Tests", () => {
       expect([Rank.Three, Rank.King, Rank.Eight]).toContain(aiMove[0].rank);
     });
 
-    it("should prefer high cards for information gathering in probe phase", () => {
+    it("should prefer safe low exit over beatable Q/J in probe phase (EV leading)", () => {
       const gameState = initializeGame();
 
       const trumpInfo: TrumpInfo = {
@@ -94,10 +94,10 @@ describe("1st Player Strategy Tests", () => {
       gameState.tricks = []; // Early game probe phase
 
       const aiBotHand: Card[] = [
-        Card.createCard(Suit.Hearts, Rank.Queen, 0), // High card
-        Card.createCard(Suit.Spades, Rank.Jack, 0), // Medium high card
-        Card.createCard(Suit.Diamonds, Rank.Six, 0), // Low card
-        Card.createCard(Suit.Hearts, Rank.Four, 0), // Low card
+        Card.createCard(Suit.Hearts, Rank.Queen, 0), // Beatable high card (wastes promotion potential)
+        Card.createCard(Suit.Spades, Rank.Jack, 0), // Beatable medium-high card
+        Card.createCard(Suit.Diamonds, Rank.Six, 0), // Safe low singleton exit
+        Card.createCard(Suit.Hearts, Rank.Four, 0), // Safe low exit
       ];
 
       gameState.players[2].hand = aiBotHand;
@@ -109,8 +109,8 @@ describe("1st Player Strategy Tests", () => {
 
       expect(aiMove).toHaveLength(1);
 
-      // Should prefer higher cards for probing opponent responses
-      expect([Rank.Queen, Rank.Jack]).toContain(aiMove[0].rank);
+      // EV leading avoids wasting beatable Q/J and prefers safe low / void-creation exits
+      expect([Rank.Four, Rank.Six]).toContain(aiMove[0].rank);
     });
   });
 

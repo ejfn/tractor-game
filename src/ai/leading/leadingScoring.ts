@@ -1,13 +1,15 @@
 import { getRankValue } from "../../game/cardValue";
+import { ComboType, PlayableSuit, TrumpInfo } from "../../types";
 import {
-  ComboType,
-  JokerType,
-  PlayableSuit,
-  PointPressure,
-  Rank,
-  Suit,
-  TrumpInfo,
-} from "../../types";
+  calculateCardConservationCost,
+  calculateTempoValue,
+  calculateTrumpPullEV,
+  getKittyControlValue,
+  getScoreUrgencyMultiplier,
+  isActiveEndgame,
+  sumEV,
+} from "../evScoring";
+import { getSuitRuffThreat } from "../perception";
 import { CandidateLead } from "./candidateLeadDetection";
 import { LeadingContext } from "./leadingContext";
 
@@ -15,214 +17,372 @@ import { LeadingContext } from "./leadingContext";
  * Scoring result with detailed reasoning
  */
 export interface ScoringResult {
-  score: number; // Total score (higher = better)
-  reasoning: string[]; // Array of scoring reasons
+  score: number; // Total EV score (higher = better)
+  reasoning: string[]; // Array of EV components & tactical notes
 }
 
 /**
- * Score trump lead candidate
+ * Score a trump lead candidate on the unified EV scale:
+ *   EV(a) = E[ΔPoints(a)] + V_tempo/lead(a) - C_trump/combo(a) + V_bottom(a)
+ *
+ * Competes directly against non-trump leads with NO rigid threshold gate.
  */
 export function scoreTrumpLead(
   candidate: CandidateLead,
-  trumpInfo: TrumpInfo,
+  _trumpInfo: TrumpInfo,
   context: LeadingContext,
 ): ScoringResult {
-  let cardScore = 0;
+  const { perception } = context;
   const reasoning: string[] = [];
+  const isFinal = perception.endgame.isFinalTrick;
+  const urgency = getScoreUrgencyMultiplier(
+    perception,
+    candidate.metadata.points,
+  );
 
-  // Base card scoring with detailed reasoning
-  const cardDetails: string[] = [];
-  candidate.cards.forEach((card) => {
-    let baseScore = 0;
-    if (card.joker === JokerType.Big) {
-      baseScore = -20;
-      cardDetails.push("Big Joker (-20)");
-    } else if (card.joker === JokerType.Small) {
-      baseScore = -19;
-      cardDetails.push("Small Joker (-19)");
-    } else if (card.rank === trumpInfo.trumpRank) {
-      // Trump rank cards: trump suit = 16, off-suit = 15
-      baseScore = card.suit === trumpInfo.trumpSuit ? -16 : -15;
-      cardDetails.push(`Trump rank ${card.rank} (${baseScore})`);
-    } else if (card.points > 0) {
-      baseScore = -20 - card.points; // Point cards have a penalty
-      cardDetails.push(`Point card ${card.rank} (${baseScore})`);
-    } else {
-      // Regular trump suit cards: use normal rank value
-      baseScore = -1 * getRankValue(card.rank);
-      cardDetails.push(`Trump ${card.rank} (${baseScore})`);
+  // Conservation cost of spending these trump card(s)
+  const baseConservation = calculateCardConservationCost(
+    candidate.cards,
+    perception,
+    candidate.metadata.isBreakingPair ?? false,
+  );
+  // Scale conservation slightly down when pulling trump with a strong/long trump hand
+  const trumpPullEV = calculateTrumpPullEV(perception);
+  const effectiveConservation = isFinal
+    ? 0
+    : candidate.metadata.totalPairs > 0 && trumpPullEV > 0
+      ? baseConservation * 0.45
+      : baseConservation * 0.85;
+
+  let expectedPointDelta = 0;
+  let tempoValue = 0;
+  let bottomValue = 0;
+
+  if (candidate.metadata.isUnbeatable) {
+    // Guaranteed winner: keeps tempo, banks own points safely
+    tempoValue = calculateTempoValue(perception) + 18;
+    expectedPointDelta += candidate.metadata.points * 0.6 * urgency;
+    reasoning.push(
+      `Unbeatable trump lead (tempo +${tempoValue.toFixed(1)}, bank pts +${expectedPointDelta.toFixed(1)})`,
+    );
+  } else {
+    // Beatable trump lead risks feeding its points to opponents
+    if (candidate.metadata.points > 0) {
+      expectedPointDelta -= candidate.metadata.points * 1.15 * urgency;
+      reasoning.push(
+        `Beatable trump point risk (${expectedPointDelta.toFixed(1)})`,
+      );
     }
-    cardScore += baseScore;
+    // Pull EV: pairs/tractors get full pulling credit (keep initiative / drain enemy pairs),
+    // whereas beatable single trumps surrender the lead and get only modest credit.
+    const pullBase =
+      candidate.metadata.totalPairs > 0
+        ? trumpPullEV
+        : trumpPullEV > 0
+          ? trumpPullEV * 0.4
+          : trumpPullEV;
+    expectedPointDelta += pullBase;
+    if (pullBase !== 0) {
+      reasoning.push(`Trump pull EV (${pullBase.toFixed(1)})`);
+    }
+  }
+
+  // Pair / tractor draining power: forces enemy trump pairs and flushes trump points
+  if (candidate.metadata.totalPairs > 0) {
+    const pairDrainBonus =
+      candidate.metadata.totalPairs *
+      (context.opponents.isTrumpVoid ? 2 : 16) *
+      (candidate.metadata.isUnbeatable ? 1.25 : 0.85);
+    tempoValue += pairDrainBonus;
+    reasoning.push(
+      `${candidate.metadata.totalPairs} trump pair(s) drain (+${pairDrainBonus.toFixed(1)})`,
+    );
+
+    if (context.leadTrumpPairsPlayed + context.playerTrumpPairs >= 3) {
+      const momentumBonus = 8 * candidate.metadata.totalPairs;
+      tempoValue += momentumBonus;
+      reasoning.push(`Multi-pair trump control (+${momentumBonus.toFixed(1)})`);
+    }
+  }
+
+  // If opponents are already trump-void, don't pull trump outside the final trick
+  if (!isFinal && context.opponents.isTrumpVoid) {
+    expectedPointDelta -= 30;
+    reasoning.push("Opponents already trump-void (-30.0)");
+  }
+
+  // Final-trick / endgame kitty multiplier EV (V_bottom)
+  if (isFinal) {
+    if (candidate.metadata.isUnbeatable) {
+      bottomValue = getKittyControlValue(
+        perception,
+        candidate.metadata.totalPairs,
+      );
+      reasoning.push(
+        `Final-trick guaranteed bottom control (+${bottomValue.toFixed(1)})`,
+      );
+    } else if (!context.isAttackingTeam && candidate.metadata.totalPairs > 0) {
+      // Defenders shouldn't expose a beatable pair on the final trick (multiplies kitty!)
+      bottomValue = -getKittyControlValue(
+        perception,
+        candidate.metadata.totalPairs,
+      );
+      reasoning.push(
+        `Final-trick defender pair exposure (${bottomValue.toFixed(1)})`,
+      );
+    }
+  } else if (isActiveEndgame(perception)) {
+    // Save unbeatable trump control (single Big Joker / top trump OR trump pair)
+    // during endgame so it can win or defend the final-trick kitty bonus!
+    if (
+      perception.endgame.isPenultimateTrick &&
+      candidate.metadata.isUnbeatable &&
+      (candidate.metadata.totalPairs === 0 || perception.trumpPairsCount <= 1)
+    ) {
+      bottomValue = -getKittyControlValue(
+        perception,
+        candidate.metadata.totalPairs,
+      );
+      reasoning.push(
+        `Save trump control for final trick (${bottomValue.toFixed(1)})`,
+      );
+    } else if (
+      candidate.metadata.totalPairs === 0 &&
+      candidate.metadata.isUnbeatable &&
+      perception.endgame.handSize <= 3
+    ) {
+      bottomValue = -getKittyControlValue(perception, 0) * 0.6;
+      reasoning.push(
+        `Preserve top trump single for bottom (${bottomValue.toFixed(1)})`,
+      );
+    }
+  }
+
+  const ev = sumEV({
+    expectedPointDelta,
+    tempoValue,
+    conservationCost: effectiveConservation,
+    bottomValue,
   });
 
-  if (cardDetails.length > 0) {
-    reasoning.push(
-      `Base trump cards: ${cardDetails.join(", ")} (${cardScore}pts)`,
-    );
-  }
-
-  // Game stage corrections (scaled to 12 trumps in No-Trump rounds vs 36 in suited rounds)
-  const isNoTrump = !trumpInfo.trumpSuit || trumpInfo.trumpSuit === Suit.None;
-  const totalTrumps = isNoTrump ? 12 : 36;
-  const lateStageThreshold = Math.floor(totalTrumps * (2 / 3)); // 24 suited / 8 no-trump
-  const midStageThreshold = Math.floor(totalTrumps / 3); // 12 suited / 4 no-trump
-
-  let stageBonus = 0;
-  if (context.trumpCardsPlayed > lateStageThreshold) {
-    // late stage, promote jokers and ranks
-    const promotedCards = candidate.cards.filter(
-      (card) =>
-        card.joker === JokerType.Big ||
-        card.joker === JokerType.Small ||
-        card.rank === trumpInfo.trumpRank,
-    );
-    if (promotedCards.length > 0) {
-      stageBonus = promotedCards.length * 10;
-      reasoning.push(
-        `Late stage promotion: ${promotedCards.length} high cards (+${stageBonus}pts)`,
-      );
-    }
-  } else if (context.trumpCardsPlayed > midStageThreshold) {
-    // midstage, promote ranks
-    const rankCards = candidate.cards.filter(
-      (card) => card.rank === trumpInfo.trumpRank,
-    );
-    if (rankCards.length > 0) {
-      stageBonus = rankCards.length * 5;
-      reasoning.push(
-        `Mid stage promotion: ${rankCards.length} rank cards (+${stageBonus}pts)`,
-      );
-    }
-  } else {
-    reasoning.push("Early stage: using default values");
-  }
-  cardScore += stageBonus;
-
-  // Pair bonuses
-  if (candidate.metadata.totalPairs > 0) {
-    const pairBonus = candidate.metadata.totalPairs * 40;
-    cardScore += pairBonus;
-    reasoning.push(
-      `${candidate.metadata.totalPairs} trump pairs (+${pairBonus}pts)`,
-    );
-
-    // Big pair promotion when player has many pairs
-    if (context.leadTrumpPairsPlayed + context.playerTrumpPairs >= 3) {
-      const hasBigCards = candidate.cards.some(
-        (c) =>
-          c.joker === JokerType.Big ||
-          c.joker === JokerType.Small ||
-          c.rank === trumpInfo.trumpRank,
-      );
-      if (hasBigCards) {
-        const bigPairBonus = 20 * candidate.metadata.totalPairs;
-        cardScore += bigPairBonus;
-        reasoning.push(
-          `Big pair promotion: many pairs available (+${bigPairBonus}pts)`,
-        );
-      }
-    }
-  }
+  reasoning.push(
+    `EV=${ev.total.toFixed(1)} (Δpts=${ev.expectedPointDelta.toFixed(1)}, tempo=${ev.tempoValue.toFixed(1)}, cost=-${ev.conservationCost.toFixed(1)}, bottom=${ev.bottomValue.toFixed(1)})`,
+  );
 
   return {
-    score: cardScore,
+    score: ev.total,
     reasoning,
   };
 }
 
 /**
- * Score non-trump lead candidate with detailed reasoning
- * Non-trump: card rank values, +20 per pair, +30 if unbeatable, void bonuses
+ * Score a non-trump lead candidate on the unified EV scale:
+ *   EV(a) = E[ΔPoints(a)] + V_tempo/lead(a) - C_trump/combo(a) + V_bottom(a)
+ *
+ * Key properties:
+ * - No double-counted Ace bonus (promoted unbeatable K scores on par with A).
+ * - Single 5s penalized proportionally to `points` when beatable or ruffable.
+ * - Beatable Q/J carry higher conservation cost than safe low 3/4.
+ * - Single-opponent ruff threat (`!trumpVoid`) penalizes ALL combo sizes incl. >=2 pairs.
+ * - Guarded teammate-void bonus (skipped when teammate is trump-void or opp ruffs first).
+ * - Void-creation singleton lead bonus.
+ * - No `< 80` cliff discontinuity on multi-combos.
  */
 export function scoreNonTrumpLead(
   candidate: CandidateLead,
-  trumpInfo: TrumpInfo,
+  _trumpInfo: TrumpInfo,
   context: LeadingContext,
 ): ScoringResult {
-  let score = 0;
+  const { perception } = context;
   const reasoning: string[] = [];
-
-  // Basic scoring: use card rank values (exclude trump cards)
-  const cardScore = candidate.cards.reduce(
-    (sum, card) => sum + getRankValue(card.rank),
-    0,
+  const suit = candidate.metadata.suit as PlayableSuit;
+  const ruffThreat = getSuitRuffThreat(suit, perception);
+  const isFinal = perception.endgame.isFinalTrick;
+  const urgency = getScoreUrgencyMultiplier(
+    perception,
+    candidate.metadata.points,
   );
-  if (cardScore > 0) {
-    score += cardScore;
-    reasoning.push(`Card strength from ranks (+${cardScore}pts)`);
+  const suitLength = perception.suitLengths[suit] ?? 0;
+
+  let expectedPointDelta = 0;
+  let tempoValue = 0;
+  let bottomValue = 0;
+
+  // Conservation cost (includes pair-breaking penalty & higher cost for non-boss Q/J than 3/4)
+  const conservationCost = calculateCardConservationCost(
+    candidate.cards,
+    perception,
+    candidate.metadata.isBreakingPair ?? false,
+  );
+
+  if (candidate.metadata.isBreakingPair) {
+    reasoning.push("Breaks an intact pair");
   }
 
-  // Pair bonuses: pairs are harder to beat than singles
-  if (candidate.metadata.totalPairs > 0) {
-    const pairScore = candidate.metadata.totalPairs * 20;
-    score += pairScore;
+  // Note: for an unbeatable boss we are CASHING it (not wasting it), so discount its boss conservation cost
+  const effectiveConservation = candidate.metadata.isUnbeatable
+    ? Math.max(0, conservationCost - 16 * candidate.cards.length)
+    : conservationCost;
+
+  // 1. Unbeatable vs beatable core EV
+  if (candidate.metadata.isUnbeatable) {
+    tempoValue += calculateTempoValue(perception) + 28;
+    // Unbeatable cards safely bank their own points & draw unseen points from the suit
+    const unseenSuitPts = perception.unseenPointsBySuit.get(suit) ?? 0;
+    const expectedFlush =
+      Math.min(20, unseenSuitPts * 0.15) * candidate.cards.length;
+    expectedPointDelta +=
+      (candidate.metadata.points * 0.8 + expectedFlush) * urgency;
     reasoning.push(
-      `${candidate.metadata.totalPairs} pairs - harder to beat (+${pairScore}pts)`,
+      `Unbeatable ${suit} lead (tempo +${tempoValue.toFixed(1)}, Δpts +${expectedPointDelta.toFixed(1)})`,
+    );
+
+    // Pair / tractor / multi-combo advantage (cash multiple guaranteed winners at once)
+    if (candidate.metadata.totalPairs > 0) {
+      const pairBonus = candidate.metadata.totalPairs * 18;
+      tempoValue += pairBonus;
+      reasoning.push(
+        `Unbeatable ${candidate.metadata.totalPairs} pair(s) (+${pairBonus.toFixed(1)})`,
+      );
+    }
+    if (candidate.type === ComboType.MultiCombo) {
+      const multiBonus = Math.min(24, candidate.cards.length * 4);
+      tempoValue += multiBonus;
+      reasoning.push(`Multi-combo tempo (+${multiBonus.toFixed(1)})`);
+    }
+  } else {
+    // Beatable lead: penalize ANY point card proportionally (fixes unpenalized single 5s!)
+    if (candidate.metadata.points > 0) {
+      const pointRisk = candidate.metadata.points * 1.4 * urgency;
+      expectedPointDelta -= pointRisk;
+      reasoning.push(
+        `Beatable point risk (${candidate.metadata.points} pts → -${pointRisk.toFixed(1)})`,
+      );
+    }
+
+    // Small bonus for beatable pairs only when points === 0 (forces pairs out & clarifies suit)
+    if (candidate.metadata.totalPairs > 0 && candidate.metadata.points === 0) {
+      const pairBonus = candidate.metadata.totalPairs * 6;
+      tempoValue += pairBonus;
+      reasoning.push(`Beatable non-point pair (+${pairBonus.toFixed(1)})`);
+    }
+
+    // Slight tie-breaker preferring lowest card among safe non-boss, non-point singles
+    if (
+      candidate.type === ComboType.Single &&
+      candidate.metadata.points === 0
+    ) {
+      const rankVal = getRankValue(candidate.cards[0].rank);
+      const lowExitBonus = Math.max(0, (10 - rankVal) * 0.5);
+      tempoValue += lowExitBonus;
+    }
+  }
+
+  // 2. Single-opponent ruff threat (applies to ALL combo sizes including >= 2 pairs!)
+  if (ruffThreat.anyOpponentCanRuff) {
+    const baseRuffPenalty =
+      candidate.metadata.totalPairs >= 2
+        ? 45
+        : candidate.metadata.totalPairs === 1
+          ? 34
+          : 26;
+    const pointRuffPenalty = candidate.metadata.points * 1.5 * urgency;
+    const unbeatableBossLoss = candidate.metadata.isUnbeatable ? 18 : 0;
+    const totalRuffPenalty =
+      baseRuffPenalty + pointRuffPenalty + unbeatableBossLoss;
+    expectedPointDelta -= totalRuffPenalty;
+    reasoning.push(
+      `Opponent ruff threat in ${suit} (${ruffThreat.voidRuffOpponents.join("/")}) (-${totalRuffPenalty.toFixed(1)})`,
     );
   }
 
-  // +50 if contains Ace or King in non-trump suit (high-value cards)
+  // 3. Guarded teammate-void bonus (ONLY if teammate still has trump AND no opponent ruffs first)
   if (
-    candidate.cards.some(
-      (card) =>
-        (card.rank === Rank.Ace && trumpInfo.trumpRank !== Rank.Ace) ||
-        (card.rank === Rank.King && trumpInfo.trumpRank === Rank.Ace),
-    )
+    context.teammate.voidSuits.has(suit) &&
+    !context.teammate.isTrumpVoid &&
+    !ruffThreat.immediateNextOpponentCanRuff
   ) {
-    score += 50;
-    reasoning.push("Contains high-value Ace/King (+50pts)");
+    const safeFeedFactor = ruffThreat.anyOpponentCanRuff ? 0.45 : 1.0;
+    const pointFeedBonus =
+      candidate.metadata.points > 0 && !ruffThreat.anyOpponentCanRuff
+        ? candidate.metadata.points * 0.6 * urgency
+        : 0;
+    const teammateVoidBonus = (22 + pointFeedBonus) * safeFeedFactor;
+    expectedPointDelta += teammateVoidBonus;
+    reasoning.push(
+      `Guarded teammate void in ${suit} (+${teammateVoidBonus.toFixed(1)})`,
+    );
   }
 
-  // +50 if unbeatable (guaranteed to win trick)
-  if (candidate.metadata.isUnbeatable) {
-    score += 50;
-    reasoning.push("Unbeatable combo (+50pts)");
-  }
-
-  // -50 penalty for small multi-combos
+  // 4. Void-creation singleton / doubleton exit bonus (non-point, non-boss, unpaired)
   if (
-    candidate.type === ComboType.Invalid &&
-    score < 80 // Small multi-combo threshold ( <30 without unbeatbale bonus)
+    !isFinal &&
+    candidate.type === ComboType.Single &&
+    !candidate.metadata.isUnbeatable &&
+    candidate.metadata.points === 0 &&
+    !candidate.metadata.isBreakingPair &&
+    perception.trumpCount >= 2
   ) {
-    score -= 50;
-    reasoning.push("Small multi-combo penalty (-50pts)");
+    if (suitLength === 1) {
+      tempoValue += 10;
+      reasoning.push(`Void-creation singleton exit in ${suit} (+10.0)`);
+    } else if (suitLength === 2) {
+      tempoValue += 4;
+      reasoning.push(`Suit-shortening doubleton exit in ${suit} (+4.0)`);
+    }
   }
 
-  // -50 penalty for multi-combo when point pressure is high for defending team
-  if (
-    candidate.type === ComboType.Invalid &&
+  // 5. Final-trick & endgame kitty multiplier EV (V_bottom)
+  if (isFinal) {
+    const kittyEV = getKittyControlValue(
+      perception,
+      candidate.metadata.totalPairs,
+    );
+    if (candidate.metadata.isUnbeatable && !ruffThreat.anyOpponentCanRuff) {
+      bottomValue = kittyEV;
+      reasoning.push(
+        `Final-trick safe bottom win (+${bottomValue.toFixed(1)})`,
+      );
+    } else if (!context.isAttackingTeam && candidate.metadata.totalPairs > 0) {
+      // Defenders avoid multiplying kitty with a vulnerable pair
+      bottomValue = -kittyEV;
+      reasoning.push(
+        `Final-trick defender pair risk (${bottomValue.toFixed(1)})`,
+      );
+    } else if (context.isAttackingTeam && candidate.metadata.isUnbeatable) {
+      bottomValue = kittyEV * 0.5;
+      reasoning.push(`Final-trick attacking shot (+${bottomValue.toFixed(1)})`);
+    }
+  } else if (
+    candidate.type === ComboType.MultiCombo &&
     !context.isAttackingTeam &&
-    context.pointPressure === PointPressure.HIGH
+    !ruffThreat.allOtherPlayersVoid &&
+    perception.scoreRace.attackingPoints >= 55 &&
+    perception.scoreRace.attackingPoints < 80
   ) {
-    score -= 50;
-    reasoning.push("Defending team high pressure multi-combo penalty (-50pts)");
-  }
-
-  // Point card penalty
-  if (candidate.metadata.points >= 10) {
-    score -= candidate.metadata.points;
-    reasoning.push(`Point card penalty (-${candidate.metadata.points}pts)`);
-  }
-
-  // Teammate/Opponent void suit bonus/penalty for small combos
-  if (candidate.metadata.totalPairs < 2) {
-    if (
-      context.opponents.voidSuits.has(candidate.metadata.suit as PlayableSuit)
-    ) {
-      score -= 25;
-      reasoning.push(`Opponents void penalty - (-25pts)`);
-    }
-
-    if (
-      context.teammate.voidSuits.has(candidate.metadata.suit as PlayableSuit)
-    ) {
-      score += 35;
-      reasoning.push(`Teammate void bonus - (+35pts)`);
+    // Smooth defending urgency adjustment (no cliff discontinuity!)
+    const defensePenalty = 12 * (urgency - 1.0);
+    expectedPointDelta -= defensePenalty;
+    if (defensePenalty > 0) {
+      reasoning.push(
+        `Defending near-80 multi-combo caution (-${defensePenalty.toFixed(1)})`,
+      );
     }
   }
+
+  const ev = sumEV({
+    expectedPointDelta,
+    tempoValue,
+    conservationCost: effectiveConservation,
+    bottomValue,
+  });
+
+  reasoning.push(
+    `EV=${ev.total.toFixed(1)} (Δpts=${ev.expectedPointDelta.toFixed(1)}, tempo=${ev.tempoValue.toFixed(1)}, cost=-${ev.conservationCost.toFixed(1)}, bottom=${ev.bottomValue.toFixed(1)})`,
+  );
 
   return {
-    score,
+    score: ev.total,
     reasoning,
   };
 }

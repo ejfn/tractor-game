@@ -9,6 +9,7 @@ import {
   analyzeComboStructure,
   matchesRequiredComponents,
 } from "./multiComboAnalysis";
+import { classifyComboType } from "./publicCardTracking";
 
 // Get trump hierarchy level (for comparing trumps) using strategic value
 const getTrumpLevel = (card: Card, trumpInfo: TrumpInfo): number => {
@@ -99,17 +100,17 @@ export function evaluateTrickPlay(
   // Extract trick context
   const leadingCards = currentTrick.plays[0]?.cards || [];
   const leadingSuit = leadingCards[0]?.suit;
-  const leadingComboType = getComboType(leadingCards, trumpInfo);
+  const leadingComboType = classifyComboType(leadingCards, trumpInfo);
   const proposedComboType = getComboType(proposedPlay, trumpInfo);
 
   // Get current winning combo
   const currentWinningCombo = getCurrentWinningCombo(currentTrick);
 
   // Step 1: Validate combo type and length matching
-  // Allow trump responses to multi-combos (when leadingComboType is Invalid)
+  // Allow trump responses to multi-combos (when leadingComboType is MultiCombo)
   if (
     leadingComboType !== proposedComboType &&
-    leadingComboType !== ComboType.Invalid
+    leadingComboType !== ComboType.MultiCombo
   ) {
     return {
       canBeat: false,
@@ -156,7 +157,7 @@ export function evaluateTrickPlay(
 
   // Step 3: Determine if play can beat current winner
   const canBeat =
-    leadingComboType === ComboType.Invalid
+    leadingComboType === ComboType.MultiCombo
       ? canBeatMultiCombo(
           proposedPlay,
           currentWinningCombo,

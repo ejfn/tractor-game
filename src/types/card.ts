@@ -289,6 +289,7 @@ export enum ComboType {
   Single = "Single",
   Pair = "Pair",
   Tractor = "Tractor", // Consecutive pairs of same suit
+  MultiCombo = "MultiCombo", // Same-suit combination of multiple straight combos
   Invalid = "Invalid", // Invalid combination that doesn't form any valid combo type
 }
 

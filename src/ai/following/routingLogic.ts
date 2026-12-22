@@ -1,6 +1,7 @@
 import { isTrump } from "../../game/cardValue";
 import { analyzeComboStructure } from "../../game/multiComboAnalysis";
 import { findAllTractors } from "../../game/tractorLogic";
+import { findPairsInCardList } from "../../game/publicCardTracking";
 import {
   Card,
   GameContext,
@@ -24,7 +25,7 @@ import { handleVoidScenario } from "./voidDecision";
  * Routing Logic - Main decision router for enhanced following strategy
  *
  * Routes to appropriate decision paths based on scenario classification.
- * Phase 1 implementation uses existing functions as placeholders.
+ * Routes analyzed scenarios to their corresponding decision handlers.
  */
 
 /**
@@ -235,23 +236,14 @@ export function buildLegalFollowingFallback(
     requiredTotalPairs - Math.floor(selected.length / 2),
   );
   if (remainingPairNeed > 0 && selected.length + 2 <= count) {
-    const groups = new Map<string, Card[]>();
-    for (const card of matchingSuit) {
-      if (usedIds.has(card.id)) continue;
-      const list = groups.get(card.commonId) || [];
-      list.push(card);
-      groups.set(card.commonId, list);
-    }
+    const unusedMatching = matchingSuit.filter((c) => !usedIds.has(c.id));
+    const availablePairs = findPairsInCardList(unusedMatching);
     let pairsAdded = 0;
-    for (const group of groups.values()) {
-      if (
-        group.length >= 2 &&
-        pairsAdded < remainingPairNeed &&
-        selected.length + 2 <= count
-      ) {
-        selected.push(group[0], group[1]);
-        usedIds.add(group[0].id);
-        usedIds.add(group[1].id);
+    for (const pair of availablePairs) {
+      if (pairsAdded < remainingPairNeed && selected.length + 2 <= count) {
+        selected.push(pair[0], pair[1]);
+        usedIds.add(pair[0].id);
+        usedIds.add(pair[1].id);
         pairsAdded++;
       }
     }

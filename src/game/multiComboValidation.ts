@@ -1,4 +1,3 @@
-import { createMemoryContext } from "../ai/aiCardMemory";
 import {
   Card,
   Combo,
@@ -6,7 +5,6 @@ import {
   GameState,
   PlayableSuit,
   PlayerId,
-  Rank,
   Suit,
   TrumpInfo,
 } from "../types";
@@ -14,12 +12,18 @@ import { MultiComboValidation } from "../types/card";
 import { sortCards } from "../utils/cardSorting";
 import { compareCards } from "./cardComparison";
 import { identifyCombos } from "./comboDetection";
+import {
+  PrecomputedMultiComboContext,
+  collectPlayedCards,
+  generateAllCardsForSuitOrTrump,
+  inferPublicSuitVoids,
+} from "./publicCardTracking";
 
 /**
  * Multi-Combo Validation Module
  *
  * Handles validation of multi-combo attempts using memory system and void detection.
- * Phase 1: Only validates leading multi-combos with unbeatable requirement.
+ * Validates leading multi-combos with unbeatable requirement.
  */
 
 /**
@@ -35,6 +39,7 @@ export function validateLeadingMultiCombo(
   suit: Suit,
   gameState: GameState,
   playerId: PlayerId,
+  precomputed?: PrecomputedMultiComboContext,
 ): MultiComboValidation {
   const validation: MultiComboValidation = {
     isValid: false,
@@ -57,8 +62,26 @@ export function validateLeadingMultiCombo(
     return validation;
   }
 
+  // Compute public tracking data at most once if caller did not supply it
+  const resolvedContext: PrecomputedMultiComboContext = {
+    playedCards: precomputed?.playedCards ?? collectPlayedCards(gameState),
+    suitVoidsByPlayer:
+      precomputed?.suitVoidsByPlayer ??
+      Object.fromEntries(
+        Object.entries(inferPublicSuitVoids(gameState)).map(([id, v]) => [
+          id,
+          v.suitVoids,
+        ]),
+      ),
+  };
+
   // Rule 2: Either all other players are void OR each combo is unbeatable
-  const voidStatus = checkOtherPlayersVoidStatus(suit, gameState, playerId);
+  const voidStatus = checkOtherPlayersVoidStatus(
+    suit,
+    gameState,
+    playerId,
+    resolvedContext,
+  );
   validation.voidStatus = voidStatus;
 
   const unbeatableStatus = validateUnbeatableComponents(
@@ -66,6 +89,7 @@ export function validateLeadingMultiCombo(
     suit,
     gameState,
     playerId,
+    resolvedContext,
   );
   validation.unbeatableStatus = unbeatableStatus;
 
@@ -95,17 +119,24 @@ export function checkOtherPlayersVoidStatus(
   suit: Suit,
   gameState: GameState,
   currentPlayerId: PlayerId,
+  precomputed?: PrecomputedMultiComboContext,
 ): { allOpponentsVoid: boolean; voidPlayers: PlayerId[] } {
-  // Get memory system data for void detection
-  const memory = createMemoryContext(gameState);
+  const suitVoidsByPlayer =
+    precomputed?.suitVoidsByPlayer ??
+    Object.fromEntries(
+      Object.entries(inferPublicSuitVoids(gameState)).map(([id, v]) => [
+        id,
+        v.suitVoids,
+      ]),
+    );
   const allOtherPlayerIds = getAllOtherPlayerIds(gameState, currentPlayerId);
 
   const voidPlayers: PlayerId[] = [];
 
-  // Check confirmed voids from memory system using playerMemories
+  // Check confirmed voids from public play history
   allOtherPlayerIds.forEach((playerId) => {
-    const playerMemory = memory.playerMemories[playerId];
-    if (playerMemory && playerMemory.suitVoids.has(suit as PlayableSuit)) {
+    const suitVoids = suitVoidsByPlayer[playerId];
+    if (suitVoids && suitVoids.has(suit as PlayableSuit)) {
       voidPlayers.push(playerId);
     }
   });
@@ -131,12 +162,12 @@ export function validateUnbeatableComponents(
   suit: Suit,
   gameState: GameState,
   currentPlayerId: PlayerId,
+  precomputed?: PrecomputedMultiComboContext,
 ): {
   allUnbeatable: boolean;
   beatableComponents: { combo: Combo; beatenBy: string }[];
 } {
-  const memory = createMemoryContext(gameState);
-  const playedCards = memory.playedCards;
+  const playedCards = precomputed?.playedCards ?? collectPlayedCards(gameState);
   const currentPlayer = gameState.players.find((p) => p.id === currentPlayerId);
   const ownHand = currentPlayer?.hand || [];
 
@@ -181,8 +212,8 @@ export function validateUnbeatableComponents(
 
 /**
  * Find all possible combos that can be formed from unseen cards (not played, not in own hand, not in visible kitty)
- * This unified function replaces individual per-type generation for better performance
- * Pass actual kitty cards for round starter, empty array for other players
+ * Supports both non-trump suits and the Trump Group (`suit === Suit.None`).
+ * Pass actual kitty cards for round starter, empty array for other players.
  */
 export function findAllPossibleUnseenCombos(
   suit: Suit,
@@ -195,13 +226,8 @@ export function findAllPossibleUnseenCombos(
   pairs: Card[][];
   tractors: Card[][];
 } {
-  // For trump cards (suit === Suit.None), use conservative approach for now
-  if (suit === Suit.None) {
-    return { singles: [], pairs: [], tractors: [] };
-  }
-
-  // Get all cards for this suit (excluding trump rank cards)
-  const allSuitCards = createAllCardsInSuit(suit, trumpInfo);
+  // Get all cards for this suit or trump group (2 decks)
+  const allSuitCards = generateAllCardsForSuitOrTrump(suit, trumpInfo);
 
   // Create set of accounted cards using card.id (specific deck instances for singles)
   const accountedCardIds = new Set([
@@ -246,29 +272,9 @@ export function findAllPossibleUnseenCombos(
 }
 
 /**
- * Create all cards in a suit (excluding trump rank cards which become trump)
- */
-function createAllCardsInSuit(suit: Suit, trumpInfo: TrumpInfo): Card[] {
-  // Get all rank values from the enum, excluding None
-  const allRanks = Object.values(Rank).filter((rank) => rank !== Rank.None);
-
-  // Filter out trump rank - those cards become trump, not part of regular suit
-  const nonTrumpRanks = allRanks.filter((rank) => rank !== trumpInfo.trumpRank);
-
-  // Create cards for each rank (double deck - 2 copies of each)
-  const cards: Card[] = [];
-  nonTrumpRanks.forEach((rank) => {
-    cards.push(Card.createCard(suit, rank, 0)); // First copy
-    cards.push(Card.createCard(suit, rank, 1)); // Second copy
-  });
-
-  return cards;
-}
-
-/**
  * Check if a specific combo is unbeatable based on played cards, own hand, and visible kitty cards
- * UNIFIED VERSION: Uses findAllPossibleUnseenCombos for better performance
- * Accounts for kitty card visibility - pass actual kitty for round starter, [] for others
+ * Supports both non-trump suits and the Trump Group (`suit === Suit.None`).
+ * Accounts for kitty card visibility - pass actual kitty for round starter, [] for others.
  */
 export function isComboUnbeatable(
   combo: Combo,
@@ -278,9 +284,8 @@ export function isComboUnbeatable(
   trumpInfo: TrumpInfo,
   visibleKittyCards: Card[],
 ): boolean {
-  // For trump cards (suit === Suit.None), use conservative approach for now
-  if (suit === Suit.None) {
-    return false; // Conservative approach - trump logic not implemented
+  if (!combo.cards || combo.cards.length === 0) {
+    return false;
   }
 
   // Get all possible unseen combos once, accounting for kitty visibility

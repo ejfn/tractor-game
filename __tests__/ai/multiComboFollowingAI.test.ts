@@ -1,6 +1,7 @@
 import { createGameContext } from "../../src/ai/aiGameContext";
 import { getAIMove } from "../../src/ai/aiLogic";
 import { executeMultiComboFollowingAlgorithm } from "../../src/ai/following/multiComboFollowingStrategy";
+import { isTrump } from "../../src/game/cardValue";
 import {
   Card,
   GamePhase,
@@ -737,6 +738,134 @@ describe("AI Multi-Combo Following Strategy", () => {
         card.isTrump(localGameState.trumpInfo),
       );
       expect(trumpCards.length).toBe(2);
+    });
+  });
+
+  describe("Teammate Protection on Multi-Combo Following", () => {
+    test("all-trump 4th seat does not overtrump winning teammate on multi-combo", () => {
+      const state = initializeGame();
+      state.gamePhase = GamePhase.Playing;
+      state.trumpInfo = { trumpRank: Rank.Two, trumpSuit: Suit.Hearts };
+      state.currentPlayerIndex = 3;
+      const leadingCards = [
+        Card.createCard(Suit.Spades, Rank.King, 0),
+        Card.createCard(Suit.Spades, Rank.King, 1),
+        Card.createCard(Suit.Spades, Rank.Queen, 0),
+      ];
+      state.currentTrick = {
+        plays: [
+          { playerId: PlayerId.Human, cards: leadingCards },
+          {
+            playerId: PlayerId.Bot1,
+            cards: [
+              Card.createCard(Suit.Hearts, Rank.Five, 0),
+              Card.createCard(Suit.Hearts, Rank.Five, 1),
+              Card.createCard(Suit.Hearts, Rank.Six, 0),
+            ],
+          },
+          {
+            playerId: PlayerId.Bot2,
+            cards: [
+              Card.createCard(Suit.Clubs, Rank.Three, 0),
+              Card.createCard(Suit.Clubs, Rank.Four, 0),
+              Card.createCard(Suit.Clubs, Rank.Six, 0),
+            ],
+          },
+        ],
+        winningPlayerId: PlayerId.Bot1,
+        points: 10,
+        isFinalTrick: false,
+      };
+      const allTrumpHand = [
+        Card.createCard(Suit.Hearts, Rank.Three, 0),
+        Card.createCard(Suit.Hearts, Rank.Four, 0),
+        Card.createCard(Suit.Hearts, Rank.Seven, 0),
+        Card.createCard(Suit.Hearts, Rank.Ace, 0),
+        Card.createCard(Suit.Hearts, Rank.Ace, 1),
+        Card.createJoker(JokerType.Big, 0),
+      ];
+      const context = createGameContext(state, PlayerId.Bot3);
+      const result = executeMultiComboFollowingAlgorithm(
+        leadingCards,
+        allTrumpHand,
+        state,
+        PlayerId.Bot3,
+        context,
+      );
+      expect(result.strategy).toBe("disposal");
+      expect(result.canBeat).toBe(false);
+    });
+
+    test("3rd seat does not ruff winning teammate on 0-point non-final multi-combo", () => {
+      const state = initializeGame();
+      state.gamePhase = GamePhase.Playing;
+      state.trumpInfo = { trumpRank: Rank.Two, trumpSuit: Suit.Hearts };
+      const leadingCards = [
+        Card.createCard(Suit.Spades, Rank.Ace, 0),
+        Card.createCard(Suit.Spades, Rank.Ace, 1),
+        Card.createCard(Suit.Spades, Rank.King, 0),
+      ];
+      const bot2Hand = [
+        Card.createCard(Suit.Hearts, Rank.Seven, 0),
+        Card.createCard(Suit.Hearts, Rank.Seven, 1),
+        Card.createCard(Suit.Hearts, Rank.Eight, 0),
+        Card.createCard(Suit.Clubs, Rank.Three, 0),
+        Card.createCard(Suit.Clubs, Rank.Four, 0),
+        Card.createCard(Suit.Diamonds, Rank.Three, 0),
+      ];
+      state.players[2].hand = bot2Hand;
+      state.currentPlayerIndex = 2;
+      state.tricks = [
+        {
+          plays: [
+            {
+              playerId: PlayerId.Human,
+              cards: [Card.createCard(Suit.Spades, Rank.Three, 0)],
+            },
+            {
+              playerId: PlayerId.Bot1,
+              cards: [Card.createCard(Suit.Spades, Rank.Four, 0)],
+            },
+            {
+              playerId: PlayerId.Bot2,
+              cards: [Card.createCard(Suit.Spades, Rank.Five, 0)],
+            },
+            {
+              playerId: PlayerId.Bot3,
+              cards: [Card.createCard(Suit.Clubs, Rank.Six, 0)],
+            },
+          ],
+          winningPlayerId: PlayerId.Bot2,
+          points: 0,
+          isFinalTrick: false,
+        },
+      ];
+      state.currentTrick = {
+        plays: [
+          { playerId: PlayerId.Human, cards: leadingCards },
+          {
+            playerId: PlayerId.Bot1,
+            cards: [
+              Card.createCard(Suit.Spades, Rank.Six, 0),
+              Card.createCard(Suit.Spades, Rank.Seven, 0),
+              Card.createCard(Suit.Spades, Rank.Eight, 0),
+            ],
+          },
+        ],
+        winningPlayerId: PlayerId.Human,
+        points: 0,
+        isFinalTrick: false,
+      };
+      const context = createGameContext(state, PlayerId.Bot2);
+      const res = executeMultiComboFollowingAlgorithm(
+        leadingCards,
+        bot2Hand,
+        state,
+        PlayerId.Bot2,
+        context,
+      );
+      expect(res.strategy).toBe("disposal");
+      expect(res.cards.every((c) => !isTrump(c, state.trumpInfo))).toBe(true);
     });
   });
 });
