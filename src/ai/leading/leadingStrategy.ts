@@ -7,6 +7,7 @@ import {
   simulateLLMLatency,
 } from "../llm/llmAIStrategy";
 import { getOrBuildPerception } from "../perception";
+import { searchLeadingMove } from "../search";
 import { CandidateLead, detectCandidateLeads } from "./candidateLeadDetection";
 import { LeadingContext, collectLeadingContext } from "./leadingContext";
 import {
@@ -146,6 +147,7 @@ export function selectLeadingPlay(
   }
 
   const {
+    gameContext,
     candidates,
     scoredAll,
     bestNonTrump,
@@ -155,10 +157,19 @@ export function selectLeadingPlay(
     leadingContext,
   } = evaluation;
 
+  const evFallbackCards = selected?.candidate.cards ?? [];
+  const searchPick = searchLeadingMove(
+    gameState,
+    currentPlayer.id,
+    gameContext,
+    scoredAll.map((s) => ({ cards: s.candidate.cards, score: s.result.score })),
+  );
+  const chosenCards = searchPick ?? evFallbackCards;
+
   gameLogger.debug("ai_leading_decision", {
-    decisionPoint: "ev_based_leading",
+    decisionPoint: searchPick ? "search_leading" : "ev_based_leading",
     player: currentPlayer.id,
-    decision: selected?.candidate.cards,
+    decision: chosenCards,
     score: selected?.result.score,
     reasoning: selected?.result.reasoning,
     context: {
@@ -170,10 +181,11 @@ export function selectLeadingPlay(
       bestNonTrumpScore: bestNonTrump?.result.score ?? 0,
       bestTrumpScore: bestTrump?.result.score ?? 0,
       isAttackingTeam: leadingContext.isAttackingTeam,
+      usedSearch: searchPick !== null,
     },
   });
 
-  return selected?.candidate.cards ?? [];
+  return chosenCards;
 }
 
 /**
@@ -219,34 +231,48 @@ export async function selectLeadingPlayAsync(
     leadingContext,
   } = evaluation;
 
-  const fallbackCards = selected?.candidate.cards ?? [];
-
-  gameLogger.debug("ai_leading_decision", {
-    decisionPoint: "ev_based_leading",
-    player: playerId,
-    decision: fallbackCards,
-    score: selected?.result.score,
-    reasoning: selected?.result.reasoning,
-    context: {
-      totalCandidates: candidates.length,
-      decisionPath,
-      nonTrumpCount: scoredAll.filter((s) => !s.candidate.metadata.isTrump)
-        .length,
-      trumpCount: scoredAll.filter((s) => s.candidate.metadata.isTrump).length,
-      bestNonTrumpScore: bestNonTrump?.result.score ?? 0,
-      bestTrumpScore: bestTrump?.result.score ?? 0,
-      isAttackingTeam: leadingContext.isAttackingTeam,
-    },
-  });
+  const evFallbackCards = selected?.candidate.cards ?? [];
+  const resolveFallback = (): Card[] => {
+    const searchPick = searchLeadingMove(
+      gameState,
+      playerId,
+      gameContext,
+      scoredAll.map((s) => ({
+        cards: s.candidate.cards,
+        score: s.result.score,
+      })),
+    );
+    const chosen = searchPick ?? evFallbackCards;
+    gameLogger.debug("ai_leading_decision", {
+      decisionPoint: searchPick ? "search_leading" : "ev_based_leading",
+      player: playerId,
+      decision: chosen,
+      score: selected?.result.score,
+      reasoning: selected?.result.reasoning,
+      context: {
+        totalCandidates: candidates.length,
+        decisionPath,
+        nonTrumpCount: scoredAll.filter((s) => !s.candidate.metadata.isTrump)
+          .length,
+        trumpCount: scoredAll.filter((s) => s.candidate.metadata.isTrump)
+          .length,
+        bestNonTrumpScore: bestNonTrump?.result.score ?? 0,
+        bestTrumpScore: bestTrump?.result.score ?? 0,
+        isAttackingTeam: leadingContext.isAttackingTeam,
+        usedSearch: searchPick !== null,
+      },
+    });
+    return chosen;
+  };
 
   if (selected) {
     if (candidates.length === 1) {
       await logLLMShortcut(
         "llm_adaptive_shortcut_lead_single_candidate",
         playerId,
-        fallbackCards,
+        evFallbackCards,
       );
-      return fallbackCards;
+      return evFallbackCards;
     }
   } else {
     await simulateLLMLatency();
@@ -256,14 +282,14 @@ export async function selectLeadingPlayAsync(
   gameLogger.debug("llm_leading_decision", {
     playerId,
     candidateCount: candidates.length,
-    rulesBasedPick: fallbackCards.map((c) => c.toString()),
+    rulesBasedPick: evFallbackCards.map((c) => c.toString()),
   });
 
   return callLLMForDecision(
     gameState,
     playerId,
     currentPlayer.hand,
-    fallbackCards,
+    resolveFallback,
     gameContext,
     candidates,
   );

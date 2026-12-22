@@ -19,7 +19,11 @@ import {
   getCurrentWinningCombo,
 } from "../../game/cardComparison";
 import { findPairsInCardList } from "../../game/publicCardTracking";
-import { analyzeSuitAvailability } from "../following/suitAvailabilityAnalysis";
+import { findAllTractors } from "../../game/tractorLogic";
+import {
+  SuitAvailabilityResult,
+  analyzeSuitAvailability,
+} from "../following/suitAvailabilityAnalysis";
 import {
   CandidateLead,
   detectCandidateLeads,
@@ -73,6 +77,70 @@ function countHeldPairs(cards: Card[]): number {
   return findPairsInCardList(cards).length;
 }
 
+interface BreakAnnotationContext {
+  pairCommonIds: Set<string>;
+  tractorCardIds: Set<string>;
+}
+
+function localBuildBreakContext(
+  hand: Card[],
+  trumpInfo: TrumpInfo,
+): BreakAnnotationContext {
+  const counts = localCountCardCopies(hand);
+  const pairCommonIds = new Set<string>();
+  for (const [commonId, count] of counts.entries()) {
+    if (count >= 2) {
+      pairCommonIds.add(commonId);
+    }
+  }
+  const tractorCardIds = new Set<string>();
+  for (const tractor of findAllTractors(hand, trumpInfo)) {
+    for (const card of tractor.cards) {
+      tractorCardIds.add(card.id);
+    }
+  }
+  return { pairCommonIds, tractorCardIds };
+}
+
+function localIsComboBreakingPairOrTractor(
+  cards: Card[],
+  breakCtx: BreakAnnotationContext,
+  handCounts: Map<string, number>,
+): { breaksPair: boolean; breaksTractor: boolean } {
+  const playCounts = localCountCardCopies(cards);
+  let breaksPair = false;
+  for (const [commonId, playCount] of playCounts.entries()) {
+    const heldCount = handCounts.get(commonId) ?? 0;
+    if (heldCount >= 2 && playCount < heldCount) {
+      breaksPair = true;
+      break;
+    }
+  }
+  let breaksTractor = false;
+  if (cards.some((c) => breakCtx.tractorCardIds.has(c.id))) {
+    // Playing fewer than 4 cards or only part of a pair breaks a tractor structure
+    if (cards.length < 4 || breaksPair) {
+      breaksTractor = true;
+    }
+  }
+  return { breaksPair, breaksTractor };
+}
+
+function localFormatBreakSuffix(
+  cards: Card[],
+  breakCtx: BreakAnnotationContext,
+  handCounts: Map<string, number>,
+): string {
+  const { breaksPair, breaksTractor } = localIsComboBreakingPairOrTractor(
+    cards,
+    breakCtx,
+    handCounts,
+  );
+  if (breaksTractor) return "; breaks tractor";
+  if (breaksPair) return "; breaks pair";
+  return "";
+}
+
 /**
  * State the outcome of taking the trick now in points — winning an empty trick
  * is worth only tempo, so it is not dressed up as a gain.
@@ -98,6 +166,7 @@ export function buildFollowingOptions(
   hand: Card[],
   gameContext: GameContext,
   voids: Record<string, string[]>,
+  precomputedAnalysis?: SuitAvailabilityResult,
 ): string {
   const trumpInfo = gameState.trumpInfo;
   const currentTrick = gameState.currentTrick;
@@ -187,12 +256,21 @@ export function buildFollowingOptions(
   const isFutureBoss = (card: Card): boolean =>
     isFutureBossFromPerception(card, perception);
 
-  const analysis = analyzeSuitAvailability(leadCards, hand, trumpInfo);
+  const breakCtx = localBuildBreakContext(hand, trumpInfo);
+  const handCounts = localCountCardCopies(hand);
+  const analysis =
+    precomputedAnalysis ?? analyzeSuitAvailability(leadCards, hand, trumpInfo);
   let requirementLine: string;
   if (analysis.scenario === "void") {
-    requirementLine = isTrumpLead
-      ? `Led group: trump — you hold none; discard ${analysis.requiredLength} off-suit card(s). Copy cards verbatim from YOUR HAND (×2 means you hold a pair). Plays below are the full legal set.`
-      : `Led group: ${suitName(ledSuit)} — you hold none; ruff with ${analysis.requiredLength} trump card(s) or sluff ${analysis.requiredLength} off-suit card(s). Copy cards verbatim from YOUR HAND (×2 means you hold a pair). Plays below are the full legal set.`;
+    if (isTrumpLead) {
+      const offSuitCount = hand.filter((c) => !c.isTrump(trumpInfo)).length;
+      requirementLine =
+        offSuitCount >= analysis.requiredLength
+          ? `Led group: trump — you hold none; discard ${analysis.requiredLength} off-suit card(s). Copy cards verbatim from YOUR HAND (×2 means you hold a pair). Plays below are the full legal set.`
+          : `Led group: trump — you hold none; discard ${analysis.requiredLength} card(s) (only ${offSuitCount} off-suit card(s) remain). Copy cards verbatim from YOUR HAND (×2 means you hold a pair). Plays below are the full legal set.`;
+    } else {
+      requirementLine = `Led group: ${suitName(ledSuit)} — you hold none; ruff with ${analysis.requiredLength} trump card(s) or sluff ${analysis.requiredLength} off-suit card(s). Copy cards verbatim from YOUR HAND (×2 means you hold a pair). Plays below are the full legal set.`;
+    }
   } else if (analysis.scenario === "insufficient") {
     requirementLine = `Led group: ${suitName(ledSuit)} — you hold only ${analysis.availableCount} of ${analysis.requiredLength} required; play all ${analysis.availableCount} and fill the remaining ${analysis.requiredLength - analysis.availableCount} from any suit. Copy cards verbatim from YOUR HAND (×2 means you hold a pair).`;
   } else {
@@ -226,6 +304,8 @@ export function buildFollowingOptions(
           trumpInfo,
           isFutureBoss,
           isTeammateWinning,
+          breakCtx,
+          handCounts,
         ),
       );
       break;
@@ -254,6 +334,9 @@ export function buildFollowingOptions(
           concedeNote,
           trumpInfo,
           isFutureBoss,
+          "",
+          breakCtx,
+          handCounts,
         ),
       );
       break;
@@ -282,6 +365,9 @@ export function buildFollowingOptions(
           fillConcedeNote,
           trumpInfo,
           isFutureBoss,
+          "",
+          breakCtx,
+          handCounts,
         ),
       );
       break;
@@ -305,6 +391,8 @@ export function buildFollowingOptions(
           trumpInfo,
           concedeNote,
           isFutureBoss,
+          breakCtx,
+          handCounts,
         }),
       );
       break;
@@ -330,6 +418,8 @@ interface VoidArgs {
   trumpInfo: TrumpInfo;
   concedeNote: (points: number) => string;
   isFutureBoss: (card: Card) => boolean;
+  breakCtx: BreakAnnotationContext;
+  handCounts: Map<string, number>;
 }
 
 function localRuffCostNote(cards: Card[]): string {
@@ -393,11 +483,16 @@ function renderVoidOptions(a: VoidArgs): string[] {
     }
   }
 
-  // Sluff: discard non-winning cards (off-suit, or trumps if no off-suit remains).
+  // Sluff: discard non-winning cards (off-suit when enough exist to cover the
+  // required length; otherwise the full hand so trump cards can fill the deficit).
   const offSuit = a.hand.filter((c) => !c.isTrump(a.trumpInfo));
-  const discardPool = offSuit.length > 0 ? offSuit : a.hand;
-  const discardLabel =
-    offSuit.length > 0 ? "off-suit" : "trump (only trumps remain)";
+  const enoughOffSuit = offSuit.length >= a.leadCards.length;
+  const discardPool = enoughOffSuit ? offSuit : a.hand;
+  const discardLabel = enoughOffSuit
+    ? "off-suit"
+    : offSuit.length > 0
+      ? "off-suit + trump (insufficient off-suit cards)"
+      : "trump (only trumps remain)";
   if (discardPool.length > 0) {
     if (a.isTeammateWinning && a.teammateWinSafe) {
       lines.push(
@@ -421,6 +516,8 @@ function renderVoidOptions(a: VoidArgs): string[] {
         a.trumpInfo,
         a.isFutureBoss,
         "  ",
+        a.breakCtx,
+        a.handCounts,
       ),
     );
   }
@@ -439,6 +536,8 @@ function renderLosers(
   trumpInfo: TrumpInfo,
   isFutureBoss: (card: Card) => boolean,
   isTeammateWinning: boolean,
+  breakCtx: BreakAnnotationContext,
+  handCounts: Map<string, number>,
 ): string[] {
   if (losers.length === 0) return [];
   const lines: string[] = [];
@@ -455,8 +554,17 @@ function renderLosers(
       !bossSingles.includes(c) &&
       c.cards.some((card) => localIsScarceTrump(card, trumpInfo)),
   );
+  const breakingLosers = nonPoint.filter(
+    (c) =>
+      !bossSingles.includes(c) &&
+      !scarceTrumps.includes(c) &&
+      localFormatBreakSuffix(c.cards, breakCtx, handCounts) !== "",
+  );
   const lowLosers = nonPoint.filter(
-    (c) => !bossSingles.includes(c) && !scarceTrumps.includes(c),
+    (c) =>
+      !bossSingles.includes(c) &&
+      !scarceTrumps.includes(c) &&
+      !breakingLosers.includes(c),
   );
   const losePrefix = isTeammateWinning ? "follows under teammate" : "loses";
 
@@ -466,12 +574,30 @@ function renderLosers(
       .join(" · ");
     lines.push(`- ${labels} → ${concedeNote(0)}`);
   }
+  for (const combo of sortCombosAsc(breakingLosers, trumpInfo)) {
+    const breakSuffix = localFormatBreakSuffix(
+      combo.cards,
+      breakCtx,
+      handCounts,
+    );
+    lines.push(`- ${playLabel(combo.cards)} → ${concedeNote(0)}${breakSuffix}`);
+  }
   for (const combo of sortCombosAsc(bossSingles, trumpInfo)) {
-    lines.push(futureBossLine(combo.cards[0]));
+    const breakSuffix = localFormatBreakSuffix(
+      combo.cards,
+      breakCtx,
+      handCounts,
+    );
+    lines.push(`${futureBossLine(combo.cards[0])}${breakSuffix}`);
   }
   for (const combo of sortCombosAsc(scarceTrumps, trumpInfo)) {
+    const breakSuffix = localFormatBreakSuffix(
+      combo.cards,
+      breakCtx,
+      handCounts,
+    );
     lines.push(
-      `- ${playLabel(combo.cards)} → ${losePrefix}; spends scarce high trump (joker/trump-rank)`,
+      `- ${playLabel(combo.cards)} → ${losePrefix}; spends scarce high trump (joker/trump-rank)${breakSuffix}`,
     );
   }
   for (const combo of sortCombosAsc(pointBearing, trumpInfo)) {
@@ -479,8 +605,13 @@ function renderLosers(
       combo.cards.length === 1 && isFutureBoss(combo.cards[0])
         ? `; also highest live ${combo.cards[0].suit} (future suit boss)`
         : "";
+    const breakSuffix = localFormatBreakSuffix(
+      combo.cards,
+      breakCtx,
+      handCounts,
+    );
     lines.push(
-      `- ${playLabel(combo.cards)} → ${losePrefix}; ${concedeNote(sumPoints(combo.cards))}${bossSuffix}`,
+      `- ${playLabel(combo.cards)} → ${losePrefix}; ${concedeNote(sumPoints(combo.cards))}${bossSuffix}${breakSuffix}`,
     );
   }
   return lines;
@@ -497,19 +628,34 @@ function renderDisposalClasses(
   trumpInfo: TrumpInfo,
   isFutureBoss: (card: Card) => boolean,
   indent = "",
+  breakCtx?: BreakAnnotationContext,
+  handCounts?: Map<string, number>,
 ): string[] {
   if (cards.length === 0) return [];
   const lines: string[] = [];
   const nonPoint = cards.filter((c) => c.points === 0);
   const pointCards = cards.filter((c) => c.points > 0);
+  const getBreak = (c: Card): string =>
+    breakCtx && handCounts
+      ? localFormatBreakSuffix([c], breakCtx, handCounts)
+      : "";
 
   // Top-of-suit cards and scarce trumps aren't rubbish: keep them distinct.
   const bosses = nonPoint.filter(isFutureBoss);
   const scarceTrumps = nonPoint.filter(
     (c) => !isFutureBoss(c) && localIsScarceTrump(c, trumpInfo),
   );
+  const breakingNonPoint = nonPoint.filter(
+    (c) =>
+      !isFutureBoss(c) &&
+      !localIsScarceTrump(c, trumpInfo) &&
+      getBreak(c) !== "",
+  );
   const low = nonPoint.filter(
-    (c) => !isFutureBoss(c) && !localIsScarceTrump(c, trumpInfo),
+    (c) =>
+      !isFutureBoss(c) &&
+      !localIsScarceTrump(c, trumpInfo) &&
+      getBreak(c) === "",
   );
 
   if (low.length > 0) {
@@ -522,12 +668,21 @@ function renderDisposalClasses(
       `${indent}- low cards (${listLabel(sorted)}) → ${concedeNote(0)}`,
     );
   }
+  for (const card of [...breakingNonPoint].sort(
+    (x, y) =>
+      calculateCardStrategicValue(x, trumpInfo, "basic") -
+      calculateCardStrategicValue(y, trumpInfo, "basic"),
+  )) {
+    lines.push(
+      `${indent}- ${card.toString()} → ${concedeNote(0)}${getBreak(card)}`,
+    );
+  }
   for (const card of [...bosses].sort(
     (x, y) =>
       calculateCardStrategicValue(x, trumpInfo, "basic") -
       calculateCardStrategicValue(y, trumpInfo, "basic"),
   )) {
-    lines.push(futureBossLine(card, indent));
+    lines.push(`${futureBossLine(card, indent)}${getBreak(card)}`);
   }
   for (const card of [...scarceTrumps].sort(
     (x, y) =>
@@ -535,7 +690,7 @@ function renderDisposalClasses(
       calculateCardStrategicValue(y, trumpInfo, "basic"),
   )) {
     lines.push(
-      `${indent}- ${card.toString()} → spends scarce high trump (joker/trump-rank); ${concedeNote(0)}`,
+      `${indent}- ${card.toString()} → spends scarce high trump (joker/trump-rank); ${concedeNote(0)}${getBreak(card)}`,
     );
   }
   for (const card of pointCards.sort((x, y) => x.points - y.points)) {
@@ -543,7 +698,7 @@ function renderDisposalClasses(
       ? `; also highest live ${card.suit} (future suit boss)`
       : "";
     lines.push(
-      `${indent}- ${card.toString()} → ${concedeNote(card.points)}${bossSuffix}`,
+      `${indent}- ${card.toString()} → ${concedeNote(card.points)}${bossSuffix}${getBreak(card)}`,
     );
   }
   return lines;
@@ -567,6 +722,8 @@ export function buildLeadingOptions(
   precomputedCandidates?: CandidateLead[],
 ): string {
   const perception = getOrBuildPerception(gameContext, gameState, playerId);
+  const breakCtx = localBuildBreakContext(hand, trumpInfo);
+  const handCounts = localCountCardCopies(hand);
   const candidates =
     precomputedCandidates ??
     detectCandidateLeads(hand, gameState, playerId, trumpInfo, perception);
@@ -730,21 +887,45 @@ export function buildLeadingOptions(
         );
 
         if (beatenNonPointSingles.length > 0) {
-          const cards = beatenNonPointSingles
-            .map((c) => c.cards[0])
-            .sort(
-              (x, y) =>
-                calculateCardStrategicValue(x, trumpInfo, "basic") -
-                calculateCardStrategicValue(y, trumpInfo, "basic"),
-            );
-          lines.push(
-            `- trump singles (${listLabel(cards)}) → a higher trump is still out, so leading one likely loses — it passes the lead and gives up no points; spends a trump`,
+          const nonBreaking = beatenNonPointSingles.filter(
+            (c) => localFormatBreakSuffix(c.cards, breakCtx, handCounts) === "",
           );
+          const breaking = beatenNonPointSingles.filter(
+            (c) => localFormatBreakSuffix(c.cards, breakCtx, handCounts) !== "",
+          );
+          const sortByVal = (arr: CandidateLead[]) =>
+            arr
+              .map((c) => c.cards[0])
+              .sort(
+                (x, y) =>
+                  calculateCardStrategicValue(x, trumpInfo, "basic") -
+                  calculateCardStrategicValue(y, trumpInfo, "basic"),
+              );
+          if (nonBreaking.length > 0) {
+            lines.push(
+              `- trump singles (${listLabel(sortByVal(nonBreaking))}) → a higher trump is still out, so leading one likely loses — it passes the lead and gives up no points; spends a trump`,
+            );
+          }
+          for (const card of sortByVal(breaking)) {
+            const breakSuffix = localFormatBreakSuffix(
+              [card],
+              breakCtx,
+              handCounts,
+            );
+            lines.push(
+              `- trump singles (${card.toString()}) → a higher trump is still out, so leading one likely loses — it passes the lead and gives up no points; spends a trump${breakSuffix}`,
+            );
+          }
         }
         for (const c of sortCandidatesDesc(beatenPointSingles, trumpInfo)) {
           const card = c.cards[0];
+          const breakSuffix = localFormatBreakSuffix(
+            c.cards,
+            breakCtx,
+            handCounts,
+          );
           lines.push(
-            `- ${card.toString()} (trump, ${card.points} pts) → NOT a boss; a higher trump is still out — RISKY to lead (feeds ${card.points} pts if an opponent takes it); spends a trump`,
+            `- ${card.toString()} (trump, ${card.points} pts) → NOT a boss; a higher trump is still out — RISKY to lead (feeds ${card.points} pts if an opponent takes it); spends a trump${breakSuffix}`,
           );
         }
       }
@@ -891,6 +1072,7 @@ function localFormatKittyCandidate(
   hand: Card[],
   trumpInfo: TrumpInfo,
   handCounts: Map<string, number>,
+  handTractors: Combo[],
 ): string {
   const pts = sumPoints(cards);
   const trumpsInHand = hand.filter((c) => c.isTrump(trumpInfo)).length;
@@ -913,6 +1095,7 @@ function localFormatKittyCandidate(
     });
 
   const discardCounts = localCountCardCopies(cards);
+  const discardIds = new Set<string>(cards.map((c) => c.id));
   let pairsBroken = 0;
   for (const [commonId, handCount] of handCounts.entries()) {
     const discardCount = discardCounts.get(commonId) ?? 0;
@@ -920,12 +1103,23 @@ function localFormatKittyCandidate(
       pairsBroken++;
     }
   }
+  let tractorsBroken = 0;
+  for (const tractor of handTractors) {
+    if (tractor.cards.some((c) => discardIds.has(c.id))) {
+      tractorsBroken++;
+    }
+  }
 
   const voidNote =
     suitsVoided.length > 0
       ? `creates void in ${suitsVoided.join(", ")}`
       : "no new void";
-  const brokenNote = pairsBroken > 0 ? `; breaks ${pairsBroken} pair(s)` : "";
+  const brokenParts: string[] = [];
+  if (pairsBroken > 0) brokenParts.push(`breaks ${pairsBroken} pair(s)`);
+  if (tractorsBroken > 0)
+    brokenParts.push(`breaks ${tractorsBroken} tractor(s)`);
+  const brokenNote =
+    brokenParts.length > 0 ? `; ${brokenParts.join(", ")}` : "";
   const trumpBuriedNote =
     trumpsBuried > 0 ? `; buries ${trumpsBuried} trump(s)` : "";
 
@@ -940,6 +1134,7 @@ export function buildKittySwapOptions(
   gameState: GameState,
   playerId: PlayerId,
   hand: Card[],
+  precomputedRuleKittyCards?: Card[],
 ): string {
   const trumpInfo = gameState.trumpInfo;
   const trumpsInHand = hand.filter((c) => c.isTrump(trumpInfo));
@@ -963,10 +1158,13 @@ export function buildKittySwapOptions(
   ];
 
   const handCounts = localCountCardCopies(hand);
+  const handTractors = findAllTractors(hand, trumpInfo);
   const rawCandidates: { label: string; cards: Card[] }[] = [
     {
       label: "Balanced/rule set",
-      cards: selectAIKittySwapCards(gameState, playerId),
+      cards:
+        precomputedRuleKittyCards ??
+        selectAIKittySwapCards(gameState, playerId),
     },
     {
       label: "Void-focused set",
@@ -997,6 +1195,7 @@ export function buildKittySwapOptions(
       hand,
       trumpInfo,
       handCounts,
+      handTractors,
     ),
   );
 

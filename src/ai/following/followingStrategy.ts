@@ -1,6 +1,19 @@
+import {
+  canBeatCombo,
+  getCurrentWinningCombo,
+} from "../../game/cardComparison";
 import { isTrump } from "../../game/cardValue";
-import { classifyComboType } from "../../game/publicCardTracking";
-import { getOrBuildPerception } from "../perception";
+import {
+  classifyComboType,
+  findPairsInCardList,
+} from "../../game/publicCardTracking";
+import {
+  AIPerception,
+  getOrBuildPerception,
+  isFutureBoss,
+  isScarceTrump,
+} from "../perception";
+import { searchFollowingMove } from "../search";
 import { isValidPlay } from "../../game/playValidation";
 import {
   Card,
@@ -192,6 +205,27 @@ export function selectFollowingPlay(
     );
   }
 
+  // Optional belief-consistent endgame alpha-beta / mid-game PIMC refinement
+  const searchPick = searchFollowingMove(
+    gameState,
+    currentPlayerId,
+    context,
+    analysis,
+    selectedCards,
+  );
+  if (
+    searchPick &&
+    validateSelectedCards(
+      searchPick,
+      currentPlayer.hand,
+      analysis.requiredLength,
+      currentPlayerId,
+      gameState,
+    )
+  ) {
+    selectedCards = searchPick;
+  }
+
   // Final result logging
   gameLogger.debug("ai_following_decision", {
     decisionPoint: "following_play",
@@ -325,10 +359,41 @@ function validateSelectedCards(
   return true;
 }
 
+function localComboCommonIdSignature(cards: Card[]): string {
+  return cards
+    .map((c) => c.commonId)
+    .sort()
+    .join("|");
+}
+
+function localIsBreakingPairOrTractor(
+  cards: Card[],
+  perception: AIPerception,
+): boolean {
+  const playCounts = new Map<string, number>();
+  for (const card of cards) {
+    playCounts.set(card.commonId, (playCounts.get(card.commonId) ?? 0) + 1);
+  }
+  for (const [commonId, playedCount] of playCounts.entries()) {
+    const heldPair = perception.handPairsByCommonId.get(commonId);
+    if (heldPair && heldPair.length >= 2 && playedCount < heldPair.length) {
+      return true;
+    }
+  }
+  const playedIds = new Set<string>(cards.map((c) => c.id));
+  for (const tractor of perception.handTractors) {
+    const overlap = tractor.cards.filter((c) => playedIds.has(c.id)).length;
+    if (overlap > 0 && overlap < tractor.cards.length) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Async following strategy — same analysis and routing as selectFollowingPlay,
  * but at genuinely ambiguous decision points it delegates to the LLM.
- * The rule-based pick from routeToDecision is always computed first and used as fallback.
+ * The rule-based/search pick is computed lazily only when needed as fallback.
  */
 export async function selectFollowingPlayAsync(
   context: GameContext,
@@ -347,7 +412,7 @@ export async function selectFollowingPlayAsync(
   }
 
   // Ensure single cached AIPerception snapshot is built for this following turn
-  getOrBuildPerception(context, gameState, currentPlayerId);
+  const perception = getOrBuildPerception(context, gameState, currentPlayerId);
 
   // Priority 0: Multi-combo — not ambiguous, delegate to the existing algorithm
   const leadingComboType = classifyComboType(leadingCards, trumpInfo);
@@ -416,74 +481,179 @@ export async function selectFollowingPlayAsync(
     return onlyCombo;
   }
 
-  // --- Ambiguous: compute rule-based pick, then engage LLM ---
+  // Shortcut 4: Multiple valid combos representing identical card multisets
+  if (analysis.scenario === "valid_combos" && analysis.validCombos.length > 1) {
+    const firstSig = localComboCommonIdSignature(analysis.validCombos[0].cards);
+    const allIdentical = analysis.validCombos.every(
+      (combo) => localComboCommonIdSignature(combo.cards) === firstSig,
+    );
+    if (allIdentical) {
+      const pick = analysis.validCombos[0].cards;
+      await logLLMShortcut(
+        "llm_adaptive_shortcut_follow_identical_cards",
+        currentPlayerId,
+        pick,
+      );
+      return pick;
+    }
 
-  // Get rule-based pick as fallback (same routing as sync version)
-  let fallbackCards: Card[];
-  try {
-    fallbackCards = routeToDecision(
-      analysis,
-      currentPlayer.hand,
-      context,
-      trumpInfo,
-      gameState,
-      currentPlayerId,
-    );
-  } catch {
-    fallbackCards = selectEmergencyFollowingFallback(
-      currentPlayer.hand,
-      leadingCards,
-      analysis.leadingSuit,
-      analysis.requiredLength,
-      trumpInfo,
-      analysis,
-    );
+    // Shortcut 5: All valid combos are interchangeable 0-pt non-boss, non-scarce losers
+    const winningCombo = gameState.currentTrick
+      ? getCurrentWinningCombo(gameState.currentTrick)
+      : [];
+    if (winningCombo.length > 0) {
+      const firstBreakStatus = localIsBreakingPairOrTractor(
+        analysis.validCombos[0].cards,
+        perception,
+      );
+      const allInterchangeableLosers = analysis.validCombos.every((combo) => {
+        if (canBeatCombo(combo.cards, winningCombo, trumpInfo)) return false;
+        if (combo.cards.some((c) => c.points > 0)) return false;
+        if (
+          combo.cards.some(
+            (c) =>
+              isFutureBoss(c, perception) ||
+              perception.trumpBossCardIds.has(c.id) ||
+              isScarceTrump(c, trumpInfo),
+          )
+        ) {
+          return false;
+        }
+        return (
+          localIsBreakingPairOrTractor(combo.cards, perception) ===
+          firstBreakStatus
+        );
+      });
+      if (allInterchangeableLosers) {
+        const pick = analysis.validCombos[0].cards;
+        await logLLMShortcut(
+          "llm_adaptive_shortcut_follow_interchangeable_losers",
+          currentPlayerId,
+          pick,
+        );
+        return pick;
+      }
+    }
   }
 
+  // Shortcut 6: enough_remaining where forced pairs leave exactly 1 unique choice
   if (
-    !fallbackCards ||
-    fallbackCards.length === 0 ||
-    !validateSelectedCards(
-      fallbackCards,
-      currentPlayer.hand,
-      analysis.requiredLength,
-      currentPlayerId,
-      gameState,
-    )
+    analysis.scenario === "enough_remaining" &&
+    (analysis.leadingComboType === ComboType.Pair ||
+      analysis.leadingComboType === ComboType.Tractor)
   ) {
-    fallbackCards = selectEmergencyFollowingFallback(
-      currentPlayer.hand,
-      leadingCards,
-      analysis.leadingSuit,
-      analysis.requiredLength,
-      trumpInfo,
-      analysis,
+    const heldPairs = findPairsInCardList(analysis.remainingCards);
+    const requiredPairs = Math.min(
+      heldPairs.length,
+      Math.floor(analysis.requiredLength / 2),
     );
+    if (
+      heldPairs.length > 0 &&
+      heldPairs.length === requiredPairs &&
+      requiredPairs * 2 === analysis.requiredLength
+    ) {
+      const forcedPairCards = heldPairs.flat();
+      await logLLMShortcut(
+        "llm_adaptive_shortcut_follow_forced_pairs",
+        currentPlayerId,
+        forcedPairCards,
+      );
+      return forcedPairCards;
+    }
   }
 
-  gameLogger.debug("ai_following_decision", {
-    decisionPoint: "following_play",
-    player: currentPlayerId,
-    decision: fallbackCards,
-    reasoning: analysis.reasoning,
-    context: {
-      isAttackingTeam: context.isAttackingTeam,
-      scenario: analysis.scenario,
-      trickPosition: context.trickPosition,
-    },
-  });
+  // --- Ambiguous: defer rule-based/search fallback until actually needed ---
+  const resolveFallback = (): Card[] => {
+    let fallbackCards: Card[];
+    try {
+      fallbackCards = routeToDecision(
+        analysis,
+        currentPlayer.hand,
+        context,
+        trumpInfo,
+        gameState,
+        currentPlayerId,
+      );
+    } catch {
+      fallbackCards = selectEmergencyFollowingFallback(
+        currentPlayer.hand,
+        leadingCards,
+        analysis.leadingSuit,
+        analysis.requiredLength,
+        trumpInfo,
+        analysis,
+      );
+    }
+
+    if (
+      !fallbackCards ||
+      fallbackCards.length === 0 ||
+      !validateSelectedCards(
+        fallbackCards,
+        currentPlayer.hand,
+        analysis.requiredLength,
+        currentPlayerId,
+        gameState,
+      )
+    ) {
+      fallbackCards = selectEmergencyFollowingFallback(
+        currentPlayer.hand,
+        leadingCards,
+        analysis.leadingSuit,
+        analysis.requiredLength,
+        trumpInfo,
+        analysis,
+      );
+    }
+
+    const searchPick = searchFollowingMove(
+      gameState,
+      currentPlayerId,
+      context,
+      analysis,
+      fallbackCards,
+    );
+    if (
+      searchPick &&
+      validateSelectedCards(
+        searchPick,
+        currentPlayer.hand,
+        analysis.requiredLength,
+        currentPlayerId,
+        gameState,
+      )
+    ) {
+      fallbackCards = searchPick;
+    }
+
+    gameLogger.debug("ai_following_decision", {
+      decisionPoint: searchPick ? "search_following_play" : "following_play",
+      player: currentPlayerId,
+      decision: fallbackCards,
+      reasoning: analysis.reasoning,
+      context: {
+        isAttackingTeam: context.isAttackingTeam,
+        scenario: analysis.scenario,
+        trickPosition: context.trickPosition,
+        usedSearch: searchPick !== null,
+      },
+    });
+
+    return fallbackCards;
+  };
 
   gameLogger.debug("llm_following_decision", {
     playerId: currentPlayerId,
     scenario: analysis.scenario,
-    rulesBasedPick: fallbackCards.map((c) => c.toString()),
   });
 
   return callLLMForDecision(
     gameState,
     currentPlayerId,
     currentPlayer.hand,
-    fallbackCards,
+    resolveFallback,
     context,
+    undefined,
+    analysis,
   );
 }
