@@ -1,9 +1,12 @@
+import "expo-sqlite/localStorage/install";
 import { gameLogger } from "../../utils/gameLogger";
 import {
   DEFAULT_API_URL,
   DEFAULT_MODEL_SENTINEL,
   isDefaultModelSelection,
 } from "./llmModels";
+
+export const LLM_CONFIG_STORAGE_KEY = "tractor_llm_config";
 
 export interface LLMConfig {
   enabled: boolean;
@@ -23,6 +26,39 @@ export const DEFAULT_LLM_CONFIG: LLMConfig = {
   applyToPlayers: ["bot1", "bot2", "bot3"],
 };
 
+// Raw-string-keyed memory cache: avoids repeated JSON.parse while staying
+// coherent when tests mock `localStorage.getItem` directly.
+let cachedRawValue: string | null | undefined = undefined;
+let cachedConfig: LLMConfig | null = null;
+let configVersion = 0;
+
+const configChangeListeners = new Set<() => void>();
+
+export function registerLLMConfigChangeListener(
+  listener: () => void,
+): () => void {
+  configChangeListeners.add(listener);
+  return () => {
+    configChangeListeners.delete(listener);
+  };
+}
+
+export function getLLMConfigVersion(): number {
+  return configVersion;
+}
+
+export function invalidateLLMConfigCache(): void {
+  cachedRawValue = undefined;
+  cachedConfig = null;
+}
+
+function cloneConfig(config: LLMConfig): LLMConfig {
+  return {
+    ...config,
+    applyToPlayers: [...config.applyToPlayers],
+  };
+}
+
 /**
  * Retrieve the active LLM configuration.
  * Source of truth is localStorage (set via the in-app settings UI).
@@ -31,7 +67,10 @@ export const DEFAULT_LLM_CONFIG: LLMConfig = {
 export function getLLMConfig(): LLMConfig {
   try {
     if (typeof localStorage !== "undefined" && localStorage !== null) {
-      const stored = localStorage.getItem("tractor_llm_config");
+      const stored = localStorage.getItem(LLM_CONFIG_STORAGE_KEY);
+      if (stored === cachedRawValue && cachedConfig !== null) {
+        return cloneConfig(cachedConfig);
+      }
       if (stored) {
         const savedConfig = JSON.parse(stored) as Partial<LLMConfig>;
         const rawModel = savedConfig.model ?? "";
@@ -40,7 +79,7 @@ export function getLLMConfig(): LLMConfig {
         const model = isDefaultModelSelection(rawModel)
           ? DEFAULT_MODEL_SENTINEL
           : rawModel.trim();
-        return {
+        const normalized: LLMConfig = {
           enabled: savedConfig.enabled ?? DEFAULT_LLM_CONFIG.enabled,
           apiKey: savedConfig.apiKey ?? DEFAULT_LLM_CONFIG.apiKey,
           model,
@@ -49,13 +88,19 @@ export function getLLMConfig(): LLMConfig {
           applyToPlayers:
             savedConfig.applyToPlayers || DEFAULT_LLM_CONFIG.applyToPlayers,
         };
+        cachedRawValue = stored;
+        cachedConfig = normalized;
+        return cloneConfig(normalized);
       }
+      cachedRawValue = stored;
+      cachedConfig = { ...DEFAULT_LLM_CONFIG };
+      return cloneConfig(cachedConfig);
     }
   } catch (error) {
     gameLogger.warn("llm_config_storage_read_error", { error });
   }
 
-  return { ...DEFAULT_LLM_CONFIG };
+  return cloneConfig(DEFAULT_LLM_CONFIG);
 }
 
 /**
@@ -64,7 +109,17 @@ export function getLLMConfig(): LLMConfig {
 export function saveLLMConfig(config: LLMConfig): void {
   try {
     if (typeof localStorage !== "undefined" && localStorage !== null) {
-      localStorage.setItem("tractor_llm_config", JSON.stringify(config));
+      const serialized = JSON.stringify(config);
+      localStorage.setItem(LLM_CONFIG_STORAGE_KEY, serialized);
+      invalidateLLMConfigCache();
+      configVersion++;
+      configChangeListeners.forEach((listener) => {
+        try {
+          listener();
+        } catch {
+          // Ignore listener errors during config update
+        }
+      });
       gameLogger.info("llm_config_saved", {
         enabled: config.enabled,
         model: config.model,

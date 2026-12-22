@@ -1,14 +1,26 @@
 import { Card, GameContext, GameState, PlayerId } from "../../types";
+import type { SuitAvailabilityResult } from "../following/suitAvailabilityAnalysis";
 import type { CandidateLead } from "../leading/candidateLeadDetection";
 import { gameLogger } from "../../utils/gameLogger";
-import { getLLMConfig, isLLMEnabled, saveLLMConfig } from "./llmConfig";
+import {
+  getLLMConfig,
+  isLLMEnabled,
+  registerLLMConfigChangeListener,
+  saveLLMConfig,
+} from "./llmConfig";
 import { callOpenRouter, ChatMessage } from "./llmAIClient";
-import { resolveOpenRouterModelId, isDefaultModelSelection } from "./llmModels";
+import { resolveOpenRouterModelId } from "./llmModels";
 import {
   buildLLMUserPrompt,
   buildLLMKittySwapUserPrompt,
 } from "./llmGamePrompt";
 import { getPlayValidationError } from "../../game/playValidation";
+
+export type LazyCardFallback = Card[] | (() => Card[]);
+
+function resolveFallbackCards(fallback: LazyCardFallback): Card[] {
+  return typeof fallback === "function" ? fallback() : fallback;
+}
 
 /** Log a shortcut event and simulate LLM latency. No-op when LLM is disabled. */
 export async function logLLMShortcut(
@@ -31,6 +43,15 @@ let llmInvalidCardFallbacks = 0;
 // Tracking consecutive failures for auto switch-back
 let consecutiveLLMFailures = 0;
 const CONSECUTIVE_FAILURE_THRESHOLD = 3;
+
+export function resetConsecutiveLLMFailures(): void {
+  consecutiveLLMFailures = 0;
+}
+
+// Reset consecutive failure count whenever config is explicitly saved
+registerLLMConfigChangeListener(() => {
+  consecutiveLLMFailures = 0;
+});
 
 // Rolling window of recent LLM call durations (ms) for bypass timing
 const ROLLING_WINDOW_SIZE = 10;
@@ -148,73 +169,127 @@ function notifyLLMEvent(event: LLMNotificationEvent): void {
   });
 }
 
-/**
- * Core LLM decision helper — called directly from inside strategy functions
- * at genuine ambiguous decision points.
- *
- * Returns the LLM-chosen cards on success, or `fallback` on any failure
- * (API error, invalid JSON, rule-invalid play after retries, or LLM disabled).
- *
- * @param gameState  Current game state (used for prompt building and validation)
- * @param playerId   The player making the decision
- * @param hand       The player's current hand
- * @param fallback   Cards to return if LLM is skipped or fails (the rule-based pick)
- */
-export async function callLLMForDecision(
-  gameState: GameState,
-  playerId: PlayerId,
+interface ParsedLLMPlayResponse {
+  reasoning?: string;
+  play?: unknown;
+}
+
+function parseLLMJsonResponse(responseText: string): ParsedLLMPlayResponse {
+  let cleanedJson = responseText
+    .trim()
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .trim();
+
+  const codeBlockMatch = cleanedJson.match(/```json\s*([\s\S]*?)\s*```/i);
+  if (codeBlockMatch) {
+    cleanedJson = codeBlockMatch[1].trim();
+  } else {
+    const genericBlockMatch = cleanedJson.match(/```\s*([\s\S]*?)\s*```/);
+    if (genericBlockMatch) {
+      cleanedJson = genericBlockMatch[1].trim();
+    }
+  }
+
+  try {
+    return JSON.parse(cleanedJson) as ParsedLLMPlayResponse;
+  } catch (directError) {
+    // Extract the outermost {...} JSON substring before giving up and retrying
+    const firstBrace = cleanedJson.indexOf("{");
+    const lastBrace = cleanedJson.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const candidate = cleanedJson.slice(firstBrace, lastBrace + 1);
+      return JSON.parse(candidate) as ParsedLLMPlayResponse;
+    }
+    throw directError;
+  }
+}
+
+function mapTokensToHandCards(
+  tokens: unknown[],
   hand: Card[],
-  fallback: Card[],
-  precomputedContext?: GameContext,
-  precomputedCandidates?: CandidateLead[],
+): { selectedCards: Card[]; mappingFailed: boolean; badToken: string } {
+  const remainingHand = [...hand];
+  const selectedCards: Card[] = [];
+
+  for (const token of tokens) {
+    if (typeof token !== "string") {
+      return {
+        selectedCards,
+        mappingFailed: true,
+        badToken: String(token),
+      };
+    }
+    const target = token.trim();
+    const idx = remainingHand.findIndex((c) => c.toString() === target);
+    if (idx === -1) {
+      return {
+        selectedCards,
+        mappingFailed: true,
+        badToken: target,
+      };
+    }
+    selectedCards.push(remainingHand[idx]);
+    remainingHand.splice(idx, 1);
+  }
+
+  return {
+    selectedCards,
+    mappingFailed: selectedCards.length !== tokens.length,
+    badToken: "",
+  };
+}
+
+interface LLMSelectionLoopParams {
+  playerId: PlayerId;
+  hand: Card[];
+  fallback: LazyCardFallback;
+  buildPrompt: () => { system: string; user: string };
+  validatePlayArray: (
+    parsedPlay: unknown,
+    parsed: ParsedLLMPlayResponse,
+  ) => string | null;
+  validateMappedCards: (selectedCards: Card[]) => string | null;
+  formatRetryNotification: (errorHint: string) => string;
+  parseErrorHint: string;
+  logPrefix: string;
+  exactCount?: number;
+}
+
+async function runLLMSelectionLoop(
+  params: LLMSelectionLoopParams,
 ): Promise<Card[]> {
-  // If LLM is not enabled, immediately return rule-based fallback
   if (!isLLMEnabled()) {
-    return fallback;
+    return resolveFallbackCards(params.fallback);
   }
 
-  // Check if LLM applies to this specific player
   const config = getLLMConfig();
-  if (!config.applyToPlayers.includes(playerId)) {
+  if (!config.applyToPlayers.includes(params.playerId)) {
     await simulateLLMLatency();
-    return fallback;
+    return resolveFallbackCards(params.fallback);
   }
 
-  const isCustom = !isDefaultModelSelection(config.model);
-
-  // Track start of LLM decision
   llmTotalPlaysRequested++;
   const decisionStartTime = Date.now();
-
-  // Self-Correction Retry Loop (up to 2 tries: 1 initial attempt + 1 retry)
   const maxAttempts = 2;
   let attempt = 0;
   let errorHint = "";
   let abortedByApiError = false;
 
+  // Build prompt once outside the retry loop
+  const prompt = params.buildPrompt();
+
   while (attempt < maxAttempts) {
     attempt++;
     try {
-      // Always build a fresh user prompt — reuse cached perception & candidates (≤ 1 replay per turn)
-      const prompt = buildLLMUserPrompt(
-        gameState,
-        playerId,
-        hand,
-        precomputedContext,
-        precomputedCandidates,
-      );
-
-      let userPromptContent = prompt.user;
-      if (errorHint) {
-        userPromptContent += `\n\n=== RETRY NOTIFICATION ===\nYour previous selection was invalid because: ${errorHint}\nPlease select a valid play, outputting strictly the JSON format.`;
-      }
+      const userPromptContent = errorHint
+        ? `${prompt.user}\n\n${params.formatRetryNotification(errorHint)}`
+        : prompt.user;
 
       const messages: ChatMessage[] = [
         { role: "system", content: prompt.system },
         { role: "user", content: userPromptContent },
       ];
 
-      // Call LLM API
       const responseText = await callOpenRouter(
         config.apiKey,
         resolveOpenRouterModelId(config.model),
@@ -223,28 +298,12 @@ export async function callLLMForDecision(
         config.timeoutMs,
       );
 
-      // Clean response (LLMs sometimes wrap in ```json ... ``` or include <think> blocks)
-      let cleanedJson = responseText.trim();
-      cleanedJson = cleanedJson
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .trim();
-
-      const codeBlockMatch = cleanedJson.match(/```json\s*([\s\S]*?)\s*```/i);
-      if (codeBlockMatch) {
-        cleanedJson = codeBlockMatch[1].trim();
-      } else {
-        const genericBlockMatch = cleanedJson.match(/```\s*([\s\S]*?)\s*```/);
-        if (genericBlockMatch) {
-          cleanedJson = genericBlockMatch[1].trim();
-        }
-      }
-
-      let parsed: { reasoning?: string; play?: string[] };
+      let parsed: ParsedLLMPlayResponse;
       try {
-        parsed = JSON.parse(cleanedJson);
+        parsed = parseLLMJsonResponse(responseText);
       } catch (parseError) {
-        gameLogger.warn("llm_json_parse_failed", {
-          playerId,
+        gameLogger.warn(`${params.logPrefix}_json_parse_failed`, {
+          playerId: params.playerId,
           attempt,
           rawResponse: responseText,
           error:
@@ -252,147 +311,160 @@ export async function callLLMForDecision(
               ? parseError.message
               : String(parseError),
         });
+        errorHint = params.parseErrorHint;
+        llmInvalidCardRetries++;
+        continue;
+      }
 
+      const arrayError = params.validatePlayArray(parsed?.play, parsed);
+      if (arrayError !== null || !Array.isArray(parsed?.play)) {
         errorHint =
-          'Failed to parse your response as JSON. Please ensure your play selection strictly follows JSON formatting. Example: { "reasoning": "explanation", "play": ["3♣"] }';
+          arrayError ??
+          "Your response did not contain a valid 'play' array of cards.";
         llmInvalidCardRetries++;
         continue;
       }
 
-      const parsedPlay = parsed?.play;
-      if (!Array.isArray(parsedPlay) || parsedPlay.length === 0) {
-        gameLogger.warn("llm_invalid_format_keys", { playerId, parsed });
-        errorHint =
-          'Your response did not contain a valid \'play\' array of cards (e.g. ["3♣","3♣"]). Please select cards from your hand using their exact notation.';
-        llmInvalidCardRetries++;
-        continue;
-      }
-
-      // Map the returned card notations (e.g. "3♣", "BJ") back to Card objects,
-      // consuming each hand card at most once so a pair like ["8♦","8♦"] maps to both copies.
-      const remainingHand = [...hand];
-      const selectedCards: Card[] = [];
-      let mappingFailed = false;
-      let badToken = "";
-
-      for (const token of parsedPlay) {
-        if (typeof token !== "string") {
-          badToken = String(token);
-          mappingFailed = true;
-          break;
-        }
-        const target = token.trim();
-        const idx = remainingHand.findIndex((c) => c.toString() === target);
-        if (idx === -1) {
-          badToken = target;
-          mappingFailed = true;
-          break;
-        }
-        selectedCards.push(remainingHand[idx]);
-        remainingHand.splice(idx, 1);
-      }
-
-      if (mappingFailed || selectedCards.length !== parsedPlay.length) {
-        gameLogger.warn("llm_card_mapping_failed", {
-          playerId,
-          parsedPlay,
-          badToken,
-          handSize: hand.length,
-        });
-
-        errorHint = `Your previous play ${JSON.stringify(parsedPlay)} included "${badToken}", which is not available in YOUR HAND (or was repeated more times than you hold it). Select only cards shown in YOUR HAND using exact notation (e.g. "3♣", "10♥", "BJ"); ×2 means you hold a pair.`;
-        llmInvalidCardRetries++;
-        continue;
-      }
-
-      // Validate the play against the Shengji rule engine
-      const errorMsg = getPlayValidationError(
-        selectedCards,
-        hand,
-        playerId,
-        gameState,
+      const parsedPlay = parsed.play;
+      const { selectedCards, mappingFailed, badToken } = mapTokensToHandCards(
+        parsedPlay,
+        params.hand,
       );
 
-      if (errorMsg === null) {
-        // Valid play! Log strategic reasoning and cards
-        gameLogger.info("llm_decision_success", {
-          playerId,
+      if (
+        mappingFailed ||
+        (params.exactCount !== undefined &&
+          selectedCards.length !== params.exactCount)
+      ) {
+        gameLogger.warn(`${params.logPrefix}_card_mapping_failed`, {
+          playerId: params.playerId,
+          parsedPlay,
+          badToken,
+          handSize: params.hand.length,
+        });
+        errorHint =
+          params.exactCount !== undefined
+            ? `Your previous selection ${JSON.stringify(parsedPlay)} included "${badToken}", which is not available in YOUR HAND (or was repeated more times than you hold it). Select exactly ${params.exactCount} cards shown in YOUR HAND using exact notation (e.g. "3♣", "10♥", "BJ").`
+            : `Your previous play ${JSON.stringify(parsedPlay)} included "${badToken}", which is not available in YOUR HAND (or was repeated more times than you hold it). Select only cards shown in YOUR HAND using exact notation (e.g. "3♣", "10♥", "BJ"); ×2 means you hold a pair.`;
+        llmInvalidCardRetries++;
+        continue;
+      }
+
+      const ruleError = params.validateMappedCards(selectedCards);
+      if (ruleError === null) {
+        const durationMs = Date.now() - decisionStartTime;
+        recordLLMDuration(durationMs);
+        llmSuccessfulPlays++;
+        consecutiveLLMFailures = 0;
+
+        gameLogger.info(`${params.logPrefix}_decision_success`, {
+          playerId: params.playerId,
           reasoning: parsed.reasoning ?? "No reasoning provided.",
           play: selectedCards.map((c) => c.toString()),
           attempts: attempt,
+          durationMs,
         });
 
-        if (isCustom) {
-          consecutiveLLMFailures = 0;
-        }
-
-        llmSuccessfulPlays++;
-        recordLLMDuration(Date.now() - decisionStartTime);
         return selectedCards;
-      } else {
-        // Play is invalid — trigger retry loop
-        gameLogger.warn("llm_decision_invalid_rule", {
-          playerId,
-          attempt,
-          invalidPlay: selectedCards.map((c) => c.toString()),
-          error: errorMsg,
-        });
-
-        errorHint = `Your previous play [${selectedCards.map((c) => c.toString()).join(", ")}] was invalid because: ${errorMsg}. Select a valid play listed under ## Your Options / ## Lead Options.`;
-        llmInvalidCardRetries++;
       }
+
+      gameLogger.warn(`${params.logPrefix}_decision_invalid_rule`, {
+        playerId: params.playerId,
+        attempt,
+        invalidPlay: selectedCards.map((c) => c.toString()),
+        error: ruleError,
+      });
+      errorHint = `Your previous play [${selectedCards.map((c) => c.toString()).join(", ")}] was invalid because: ${ruleError}. Select a valid play listed under ## Your Options / ## Lead Options.`;
+      llmInvalidCardRetries++;
     } catch (apiError) {
-      gameLogger.error("llm_api_call_exception", {
-        playerId,
+      gameLogger.error(`${params.logPrefix}_api_error`, {
+        playerId: params.playerId,
         attempt,
         error: apiError instanceof Error ? apiError.message : String(apiError),
       });
-      // Immediately abort loop on serious network/API error and use fallback
       abortedByApiError = true;
       break;
     }
   }
 
-  // Either the loop exited on API error or we exhausted all retries
-  const isRetryExhaustion = !abortedByApiError;
-  if (isRetryExhaustion) {
+  if (!abortedByApiError) {
     llmInvalidCardFallbacks++;
-    gameLogger.error("llm_retries_exhausted", {
-      playerId,
+    gameLogger.error(`${params.logPrefix}_retries_exhausted`, {
+      playerId: params.playerId,
       maxAttempts,
       message: "Exhausted all retries. Falling back to rule-based AI play.",
     });
   } else {
     llmAPIErrorFallbacks++;
-    gameLogger.error("llm_fallback_triggered", {
-      playerId,
+    gameLogger.error(`${params.logPrefix}_fallback_triggered`, {
+      playerId: params.playerId,
       message: "API error triggered fallback to rule-based AI play.",
     });
   }
 
-  if (isCustom) {
-    consecutiveLLMFailures++;
+  // Auto-disable after consecutive failures regardless of default vs custom model
+  consecutiveLLMFailures++;
+  if (consecutiveLLMFailures >= CONSECUTIVE_FAILURE_THRESHOLD) {
+    const failedCount = consecutiveLLMFailures;
+    const currentConfig = getLLMConfig();
+    saveLLMConfig({ ...currentConfig, enabled: false });
+    consecutiveLLMFailures = 0;
 
-    if (consecutiveLLMFailures >= CONSECUTIVE_FAILURE_THRESHOLD) {
-      // Disable LLM in configuration
-      const currentConfig = getLLMConfig();
-      saveLLMConfig({ ...currentConfig, enabled: false });
-
-      // Reset local counter
-      const failedCount = consecutiveLLMFailures;
-      consecutiveLLMFailures = 0;
-
-      // Dispatch auto-disabled event
-      notifyLLMEvent({
-        kind: "auto_disabled",
-        model: config.model,
-        consecutiveFailures: failedCount,
-      });
-    }
+    notifyLLMEvent({
+      kind: "auto_disabled",
+      model: config.model,
+      consecutiveFailures: failedCount,
+    });
   }
 
   recordLLMDuration(Date.now() - decisionStartTime);
-  return fallback;
+  return resolveFallbackCards(params.fallback);
+}
+
+/**
+ * Core LLM decision helper — called directly from inside strategy functions
+ * at genuine ambiguous decision points.
+ *
+ * Returns the LLM-chosen cards on success, or `fallback` on any failure
+ * (API error, invalid JSON, rule-invalid play after retries, or LLM disabled).
+ */
+export async function callLLMForDecision(
+  gameState: GameState,
+  playerId: PlayerId,
+  hand: Card[],
+  fallback: LazyCardFallback,
+  precomputedContext?: GameContext,
+  precomputedCandidates?: CandidateLead[],
+  precomputedAnalysis?: SuitAvailabilityResult,
+): Promise<Card[]> {
+  return runLLMSelectionLoop({
+    playerId,
+    hand,
+    fallback,
+    buildPrompt: () =>
+      buildLLMUserPrompt(
+        gameState,
+        playerId,
+        hand,
+        precomputedContext,
+        precomputedCandidates,
+        precomputedAnalysis,
+      ),
+    validatePlayArray: (parsedPlay, parsed) => {
+      if (!Array.isArray(parsedPlay) || parsedPlay.length === 0) {
+        gameLogger.warn("llm_invalid_format_keys", { playerId, parsed });
+        return 'Your response did not contain a valid \'play\' array of cards (e.g. ["3♣","3♣"]). Please select cards from your hand using their exact notation.';
+      }
+      return null;
+    },
+    validateMappedCards: (selectedCards) =>
+      getPlayValidationError(selectedCards, hand, playerId, gameState),
+    formatRetryNotification: (errorHint) =>
+      `=== RETRY NOTIFICATION ===\nYour previous selection was invalid because: ${errorHint}\nPlease select a valid play, outputting strictly the JSON format.`,
+    parseErrorHint:
+      'Failed to parse your response as JSON. Please ensure your play selection strictly follows JSON formatting. Example: { "reasoning": "explanation", "play": ["3♣"] }',
+    logPrefix: "llm",
+  });
 }
 
 /**
@@ -404,169 +476,40 @@ export async function callLLMForKittySwap(
   gameState: GameState,
   playerId: PlayerId,
   hand: Card[],
-  fallback: Card[],
+  fallback: LazyCardFallback,
+  precomputedRuleKittyCards?: LazyCardFallback,
+  precomputedContext?: GameContext,
 ): Promise<Card[]> {
-  if (!isLLMEnabled()) {
-    return fallback;
-  }
-
-  const config = getLLMConfig();
-  if (!config.applyToPlayers.includes(playerId)) {
-    await simulateLLMLatency();
-    return fallback;
-  }
-
-  const isCustom = !isDefaultModelSelection(config.model);
-  llmTotalPlaysRequested++;
-  const decisionStartTime = Date.now();
-
-  const maxAttempts = 2;
-  let attempt = 0;
-  let errorHint = "";
-  let abortedByApiError = false;
-
-  while (attempt < maxAttempts) {
-    attempt++;
-    try {
-      const prompt = buildLLMKittySwapUserPrompt(gameState, playerId, hand);
-
-      let userPromptContent = prompt.user;
-      if (errorHint) {
-        userPromptContent += `\n\n=== RETRY NOTIFICATION ===\nYour previous selection was invalid because: ${errorHint}\nPlease select exactly 8 valid cards from your hand, outputting strictly the JSON format: { "reasoning": "...", "play": [...] }`;
-      }
-
-      const messages: ChatMessage[] = [
-        { role: "system", content: prompt.system },
-        { role: "user", content: userPromptContent },
-      ];
-
-      const responseText = await callOpenRouter(
-        config.apiKey,
-        resolveOpenRouterModelId(config.model),
-        config.apiUrl,
-        messages,
-        config.timeoutMs,
+  return runLLMSelectionLoop({
+    playerId,
+    hand,
+    fallback,
+    buildPrompt: () => {
+      const ruleCards =
+        precomputedRuleKittyCards !== undefined
+          ? resolveFallbackCards(precomputedRuleKittyCards)
+          : undefined;
+      return buildLLMKittySwapUserPrompt(
+        gameState,
+        playerId,
+        hand,
+        precomputedContext,
+        ruleCards,
       );
-
-      let cleanedJson = responseText.trim();
-      cleanedJson = cleanedJson
-        .replace(/<think>[\s\S]*?<\/think>/gi, "")
-        .trim();
-
-      const codeBlockMatch = cleanedJson.match(/```json\s*([\s\S]*?)\s*```/i);
-      if (codeBlockMatch) {
-        cleanedJson = codeBlockMatch[1].trim();
-      } else {
-        const genericBlockMatch = cleanedJson.match(/```\s*([\s\S]*?)\s*```/);
-        if (genericBlockMatch) {
-          cleanedJson = genericBlockMatch[1].trim();
-        }
-      }
-
-      let parsed: { reasoning?: string; play?: string[] };
-      try {
-        parsed = JSON.parse(cleanedJson);
-      } catch (parseError) {
-        gameLogger.warn("llm_kitty_swap_json_parse_failed", {
-          playerId,
-          attempt,
-          rawResponse: responseText,
-          error:
-            parseError instanceof Error
-              ? parseError.message
-              : String(parseError),
-        });
-        errorHint =
-          'Failed to parse your response as JSON. Please ensure your selection strictly follows JSON formatting: { "reasoning": "explanation", "play": ["3♣", "4♣", ...] }';
-        llmInvalidCardRetries++;
-        continue;
-      }
-
-      const parsedPlay = parsed?.play;
+    },
+    validatePlayArray: (parsedPlay, parsed) => {
       if (!Array.isArray(parsedPlay) || parsedPlay.length !== 8) {
         gameLogger.warn("llm_kitty_swap_invalid_count", { playerId, parsed });
-        errorHint = `Your 'play' array contained ${Array.isArray(parsedPlay) ? parsedPlay.length : 0} card(s), but you must select EXACTLY 8 cards from your hand.`;
-        llmInvalidCardRetries++;
-        continue;
+        return `Your 'play' array contained ${Array.isArray(parsedPlay) ? parsedPlay.length : 0} card(s), but you must select EXACTLY 8 cards from your hand.`;
       }
-
-      const remainingHand = [...hand];
-      const selectedCards: Card[] = [];
-      let mappingFailed = false;
-      let badToken = "";
-
-      for (const token of parsedPlay) {
-        if (typeof token !== "string") {
-          badToken = String(token);
-          mappingFailed = true;
-          break;
-        }
-        const target = token.trim();
-        const idx = remainingHand.findIndex((c) => c.toString() === target);
-        if (idx === -1) {
-          badToken = target;
-          mappingFailed = true;
-          break;
-        }
-        selectedCards.push(remainingHand[idx]);
-        remainingHand.splice(idx, 1);
-      }
-
-      if (mappingFailed || selectedCards.length !== 8) {
-        gameLogger.warn("llm_kitty_swap_card_mapping_failed", {
-          playerId,
-          parsedPlay,
-          badToken,
-          handSize: hand.length,
-        });
-        errorHint = `Your previous selection ${JSON.stringify(parsedPlay)} included "${badToken}", which is not available in YOUR HAND (or was repeated more times than you hold it). Select exactly 8 cards shown in YOUR HAND using exact notation (e.g. "3♣", "10♥", "BJ").`;
-        llmInvalidCardRetries++;
-        continue;
-      }
-
-      const durationMs = Date.now() - decisionStartTime;
-      recordLLMDuration(durationMs);
-      llmSuccessfulPlays++;
-      consecutiveLLMFailures = 0;
-
-      gameLogger.info("llm_kitty_swap_decision_success", {
-        playerId,
-        reasoning: parsed.reasoning ?? "No reasoning provided.",
-        play: selectedCards.map((c) => c.toString()),
-        durationMs,
-      });
-
-      return selectedCards;
-    } catch (apiError) {
-      gameLogger.error("llm_kitty_swap_api_error", {
-        playerId,
-        attempt,
-        error: apiError instanceof Error ? apiError.message : String(apiError),
-      });
-      llmAPIErrorFallbacks++;
-      abortedByApiError = true;
-      break;
-    }
-  }
-
-  if (isCustom) {
-    consecutiveLLMFailures++;
-    if (consecutiveLLMFailures >= CONSECUTIVE_FAILURE_THRESHOLD) {
-      const currentConfig = getLLMConfig();
-      saveLLMConfig({ ...currentConfig, enabled: false });
-      const failedCount = consecutiveLLMFailures;
-      consecutiveLLMFailures = 0;
-      notifyLLMEvent({
-        kind: "auto_disabled",
-        model: config.model,
-        consecutiveFailures: failedCount,
-      });
-    }
-  }
-
-  recordLLMDuration(Date.now() - decisionStartTime);
-  if (!abortedByApiError) {
-    llmInvalidCardFallbacks++;
-  }
-  return fallback;
+      return null;
+    },
+    validateMappedCards: () => null,
+    formatRetryNotification: (errorHint) =>
+      `=== RETRY NOTIFICATION ===\nYour previous selection was invalid because: ${errorHint}\nPlease select exactly 8 valid cards from your hand, outputting strictly the JSON format: { "reasoning": "...", "play": [...] }`,
+    parseErrorHint:
+      'Failed to parse your response as JSON. Please ensure your selection strictly follows JSON formatting: { "reasoning": "explanation", "play": ["3♣", "4♣", ...] }',
+    logPrefix: "llm_kitty_swap",
+    exactCount: 8,
+  });
 }

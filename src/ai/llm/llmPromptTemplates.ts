@@ -82,6 +82,7 @@ export interface UserPromptTemplateArgs {
   taskInstructionStr: string;
   phaseStr?: string;
   partnerSignalsStr?: string;
+  visibleKittyStr?: string;
 }
 
 // 1. Current State Block
@@ -93,6 +94,9 @@ function buildCurrentStateBlock(args: UserPromptTemplateArgs): string {
   const partnerLine = args.partnerSignalsStr
     ? `\n- Teammate initiative: ${args.partnerSignalsStr}`
     : "";
+  const kittyLine = args.visibleKittyStr
+    ? `\n- Your buried kitty (banker only): ${args.visibleKittyStr}`
+    : "";
   return `## Current State
 - Player: ${args.playerId} (Team ${args.teamId}, partner: ${args.partnerId})
 - Role: ${args.isAttacking ? "Attacking — your team must capture 80+ pts this round; points the opponents take are lost from that total" : "Defending — you win by keeping the attackers under 80; every point the attackers capture counts against you"}
@@ -100,7 +104,7 @@ function buildCurrentStateBlock(args: UserPromptTemplateArgs): string {
 - Score pressure: ${args.scorePressureStr}
 - Round progress: ${args.roundProgressStr}
 - Trump: rank ${args.trumpRank}, suit ${args.trumpSuit}${declarerNote}
-- Live off-suit points (unseen): ${args.liveSuitPointsStr}${phaseLine}${partnerLine}`;
+- Live off-suit points (unseen): ${args.liveSuitPointsStr}${kittyLine}${phaseLine}${partnerLine}`;
 }
 
 // 2. History Block

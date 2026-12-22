@@ -1,5 +1,4 @@
-import { getAIMove } from "../ai/aiLogic";
-import { makeAIPlayAsync } from "../ai/aiStrategy";
+import { getAIMove, getAIMoveAsync } from "../ai/aiLogic";
 import { buildLegalFollowingFallback } from "../ai/following/routingLogic";
 import { Card, GameState, PlayerId, Team, Trick } from "../types";
 import { gameLogger } from "../utils/gameLogger";
@@ -567,7 +566,7 @@ export async function getAIMoveWithErrorHandlingAsync(
       };
     }
 
-    let aiMove: Card[] = await makeAIPlayAsync(state, currentPlayer);
+    let aiMove: Card[] = await getAIMoveAsync(state, currentPlayer.id);
 
     // Validate that we received a valid move
     if (!aiMove || aiMove.length === 0) {

@@ -9,6 +9,7 @@ import {
 } from "../../types";
 import { sortCards } from "../../utils/cardSorting";
 import { createGameContext } from "../aiGameContext";
+import type { SuitAvailabilityResult } from "../following/suitAvailabilityAnalysis";
 import type { CandidateLead } from "../leading/candidateLeadDetection";
 import { AIPerception, getOrBuildPerception } from "../perception";
 import {
@@ -316,6 +317,7 @@ export function buildLLMUserPrompt(
   handCards: Card[],
   precomputedContext?: GameContext,
   precomputedCandidates?: CandidateLead[],
+  precomputedAnalysis?: SuitAvailabilityResult,
 ): { system: string; user: string } {
   const trumpInfo = gameState.trumpInfo;
   const sortedHand = sortCards(handCards, trumpInfo);
@@ -363,6 +365,7 @@ export function buildLLMUserPrompt(
       handCards,
       gameContext,
       voids,
+      precomputedAnalysis,
     );
   }
 
@@ -400,6 +403,11 @@ export function buildLLMUserPrompt(
     ledCardCount,
   );
 
+  const visibleKittyStr =
+    perception.isRoundStarter && perception.visibleKittyCards.length > 0
+      ? `[${perception.visibleKittyCards.map((c) => c.toString()).join(", ")}] (${perception.scoreRace.knownKittyPoints ?? 0} pts)`
+      : "";
+
   const userPrompt = buildUserPromptTemplate({
     mode: isLeading ? PromptMode.Leading : PromptMode.Following,
     playerId,
@@ -421,6 +429,7 @@ export function buildLLMUserPrompt(
     taskInstructionStr,
     phaseStr,
     partnerSignalsStr,
+    visibleKittyStr,
   });
 
   const systemPrompt = buildLLMSystemPrompt(gameState);
@@ -438,12 +447,19 @@ export function buildLLMKittySwapUserPrompt(
   gameState: GameState,
   playerId: PlayerId,
   handCards: Card[],
+  precomputedContext?: GameContext,
+  precomputedRuleKittyCards?: Card[],
 ): { system: string; user: string } {
   const trumpInfo = gameState.trumpInfo;
   const sortedHand = sortCards(handCards, trumpInfo);
   const handChoicesStr = localBuildHandDisplay(sortedHand, trumpInfo);
 
-  const optionsStr = buildKittySwapOptions(gameState, playerId, handCards);
+  const optionsStr = buildKittySwapOptions(
+    gameState,
+    playerId,
+    handCards,
+    precomputedRuleKittyCards,
+  );
   const taskInstructionStr =
     "Select exactly 8 cards from your 33-card hand to bury in the hidden kitty (pick a candidate under ## Kitty Swap Options or choose 8 exact cards from YOUR HAND).";
 
@@ -451,7 +467,8 @@ export function buildLLMKittySwapUserPrompt(
   const teamId = currentPlayer?.team || "A";
   const partnerId = getPartnerId(playerId);
 
-  const gameContext = createGameContext(gameState, playerId);
+  const gameContext =
+    precomputedContext ?? createGameContext(gameState, playerId);
   const perception = getOrBuildPerception(gameContext, gameState, playerId);
   const scorePressureStr = localFormatScorePressure(
     gameContext.isAttackingTeam,

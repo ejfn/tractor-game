@@ -1,7 +1,7 @@
 import { Card, GamePhase, GameState, PlayerId } from "../types";
 import { sortCards } from "../utils/cardSorting";
 import { gameLogger } from "../utils/gameLogger";
-import { makeAIPlay } from "./aiStrategy";
+import { makeAIPlay, makeAIPlayAsync } from "./aiStrategy";
 import { selectAIKittySwapCards } from "./kittySwap/kittySwapStrategy";
 import { callLLMForKittySwap } from "./llm/llmAIStrategy";
 import {
@@ -129,12 +129,24 @@ export const getAIKittySwapAsync = async (
   gameState: GameState,
   playerId: PlayerId,
 ): Promise<Card[]> => {
-  const fallback = getAIKittySwap(gameState, playerId);
   const player = gameState.players.find((p) => p.id === playerId);
   if (!player) {
-    return fallback;
+    return getAIKittySwap(gameState, playerId);
   }
-  return callLLMForKittySwap(gameState, playerId, player.hand, fallback);
+  let cachedFallback: Card[] | null = null;
+  const getFallback = (): Card[] => {
+    if (cachedFallback === null) {
+      cachedFallback = getAIKittySwap(gameState, playerId);
+    }
+    return cachedFallback;
+  };
+  return callLLMForKittySwap(
+    gameState,
+    playerId,
+    player.hand,
+    getFallback,
+    getFallback,
+  );
 };
 
 /**
@@ -174,5 +186,35 @@ export const getAIMove = (gameState: GameState, playerId: PlayerId): Card[] => {
   const selectedCards = makeAIPlay(gameState, player);
 
   // Sort selected cards for consistent visual presentation
+  return sortCards(selectedCards, gameState.trumpInfo);
+};
+
+/**
+ * Unified async AI card play entry point — shares the same empty-hand guard
+ * and sorting behavior as `getAIMove`.
+ */
+export const getAIMoveAsync = async (
+  gameState: GameState,
+  playerId: PlayerId,
+): Promise<Card[]> => {
+  const player = gameState.players.find((p) => p.id === playerId);
+  if (!player) {
+    throw new Error(`AI player with ID ${playerId} not found`);
+  }
+
+  if (player.hand.length === 0) {
+    gameLogger.error(
+      "ai_empty_hand_bug",
+      {
+        playerId,
+        gamePhase: gameState.gamePhase,
+        currentPlayerIndex: gameState.currentPlayerIndex,
+      },
+      "AI asked to play with empty hand - game flow bug",
+    );
+    return [];
+  }
+
+  const selectedCards = await makeAIPlayAsync(gameState, player);
   return sortCards(selectedCards, gameState.trumpInfo);
 };

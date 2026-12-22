@@ -2,6 +2,7 @@ import { createGameContext } from "../../src/ai/aiGameContext";
 import { buildLLMUserPrompt } from "../../src/ai/llm/llmGamePrompt";
 import {
   buildFollowingOptions,
+  buildKittySwapOptions,
   buildLeadingOptions,
 } from "../../src/ai/llm/llmPositionDiagnosis";
 import {
@@ -758,6 +759,141 @@ describe("LLM Prompt & Position Diagnosis", () => {
         oneCard,
       );
       expect(lastCardPrompt.user).toContain("FINAL TRICK");
+    });
+
+    test("shows buried kitty cards only to banker during Playing phase", () => {
+      const hand = [card(Suit.Clubs, Rank.Four, 0)];
+      const kitty = [
+        card(Suit.Hearts, Rank.King, 0),
+        card(Suit.Diamonds, Rank.Five, 0),
+      ];
+      const base = createGameState({
+        trumpInfo: TRUMP_TWO_SPADES,
+        gamePhase: GamePhase.Playing,
+        roundStartingPlayerIndex: 1,
+        currentPlayerIndex: 1,
+        kittyCards: kitty,
+      });
+      const state = givePlayerCards(base, 1, hand);
+
+      const bankerPrompt = buildLLMUserPrompt(state, PlayerId.Bot1, hand);
+      expect(bankerPrompt.user).toContain("Your buried kitty (banker only)");
+      expect(bankerPrompt.user).toContain("(15 pts)");
+
+      const nonBankerPrompt = buildLLMUserPrompt(state, PlayerId.Bot2, hand);
+      expect(nonBankerPrompt.user).not.toContain("Your buried kitty");
+      expect(nonBankerPrompt.user).not.toContain("K♥");
+    });
+  });
+
+  describe("void multi-card discardPool and pair/tractor-breaking annotations", () => {
+    test("void multi-card follow includes trumps in discardPool when off-suit cards are fewer than required", () => {
+      const hand = [
+        card(Suit.Clubs, Rank.Four, 0),
+        card(Suit.Spades, Rank.Nine, 0),
+        card(Suit.Spades, Rank.Ten, 0),
+      ];
+      const state = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 1,
+          currentTrick: createTrick(
+            PlayerId.Human,
+            [card(Suit.Hearts, Rank.Ace, 0), card(Suit.Hearts, Rank.Ace, 1)],
+            [],
+            0,
+            PlayerId.Human,
+          ),
+        }),
+        1,
+        hand,
+      );
+      const context = createGameContext(state, PlayerId.Bot1);
+      const options = buildFollowingOptions(
+        state,
+        PlayerId.Bot1,
+        hand,
+        context,
+        {},
+      );
+
+      expect(options).toContain(
+        "off-suit + trump (insufficient off-suit cards)",
+      );
+      expect(options).toContain("9♠");
+    });
+
+    test("annotates pair-breaking losing follow singles and tractor breaks in kitty options", () => {
+      const followHand = [
+        card(Suit.Hearts, Rank.Four, 0),
+        card(Suit.Hearts, Rank.Seven, 0),
+        card(Suit.Hearts, Rank.Seven, 1),
+      ];
+      const followState = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.Playing,
+          currentPlayerIndex: 1,
+          currentTrick: createTrick(
+            PlayerId.Human,
+            [card(Suit.Hearts, Rank.Ace, 0)],
+            [],
+            0,
+            PlayerId.Human,
+          ),
+        }),
+        1,
+        followHand,
+      );
+      const followCtx = createGameContext(followState, PlayerId.Bot1);
+      const followOptions = buildFollowingOptions(
+        followState,
+        PlayerId.Bot1,
+        followHand,
+        followCtx,
+        {},
+      );
+      expect(followOptions).toContain("7♥ →");
+      expect(followOptions).toContain("; breaks pair");
+
+      const kittyHand: Card[] = [
+        card(Suit.Clubs, Rank.Three, 0),
+        card(Suit.Clubs, Rank.Three, 1),
+        card(Suit.Clubs, Rank.Four, 0),
+        card(Suit.Clubs, Rank.Four, 1),
+        card(Suit.Diamonds, Rank.Six, 0),
+        card(Suit.Diamonds, Rank.Seven, 0),
+        card(Suit.Diamonds, Rank.Eight, 0),
+        card(Suit.Diamonds, Rank.Nine, 0),
+        card(Suit.Diamonds, Rank.Jack, 0),
+        card(Suit.Diamonds, Rank.Queen, 0),
+      ];
+      const kittyState = givePlayerCards(
+        createGameState({
+          trumpInfo: TRUMP_TWO_SPADES,
+          gamePhase: GamePhase.KittySwap,
+          currentPlayerIndex: 1,
+        }),
+        1,
+        kittyHand,
+      );
+      const kittyOptions = buildKittySwapOptions(
+        kittyState,
+        PlayerId.Bot1,
+        kittyHand,
+        [
+          card(Suit.Clubs, Rank.Three, 0),
+          card(Suit.Diamonds, Rank.Six, 0),
+          card(Suit.Diamonds, Rank.Seven, 0),
+          card(Suit.Diamonds, Rank.Eight, 0),
+          card(Suit.Diamonds, Rank.Nine, 0),
+          card(Suit.Diamonds, Rank.Jack, 0),
+          card(Suit.Diamonds, Rank.Queen, 0),
+          card(Suit.Clubs, Rank.Four, 0),
+        ],
+      );
+      expect(kittyOptions).toContain("breaks 1 tractor(s)");
     });
   });
 });

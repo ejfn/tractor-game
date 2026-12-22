@@ -9,6 +9,17 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface CacheableTextPart {
+  type: "text";
+  text: string;
+  cache_control: { type: "ephemeral" };
+}
+
+export interface WireChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string | CacheableTextPart[];
+}
+
 export interface OpenRouterReasoningConfig {
   effort: "minimal" | "low" | "medium" | "high" | "none";
 }
@@ -23,10 +34,29 @@ export interface OpenRouterUsageTelemetry {
 
 export interface OpenRouterPayload {
   model: string;
-  messages: ChatMessage[];
+  messages: WireChatMessage[];
   temperature: number;
+  max_tokens: number;
   response_format?: { type: "json_object" };
   reasoning?: OpenRouterReasoningConfig;
+}
+
+export const DEFAULT_MAX_TOKENS = 512;
+
+interface OpenRouterCompatOptions {
+  useJsonFormat: boolean;
+  includeReasoning: boolean;
+  usePromptCacheControl: boolean;
+}
+
+class OpenRouterHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "OpenRouterHttpError";
+    this.status = status;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,18 +90,48 @@ function localExtractUsageTelemetry(usage: unknown): OpenRouterUsageTelemetry {
   return telemetry;
 }
 
-function localBuildPayload(
+export function buildOpenRouterPayload(
   model: string,
   messages: ChatMessage[],
   useJsonFormat: boolean,
+  maxTokens = DEFAULT_MAX_TOKENS,
+  compat: OpenRouterCompatOptions = {
+    useJsonFormat,
+    includeReasoning: true,
+    usePromptCacheControl: true,
+  },
 ): OpenRouterPayload {
+  // Attach ephemeral prompt cache marker to the static system message only;
+  // keep user message content as a plain string.
+  const wireMessages: WireChatMessage[] = messages.map((msg, idx) => {
+    if (idx === 0 && msg.role === "system" && compat.usePromptCacheControl) {
+      return {
+        role: msg.role,
+        content: [
+          {
+            type: "text",
+            text: msg.content,
+            cache_control: { type: "ephemeral" },
+          },
+        ],
+      };
+    }
+    return {
+      role: msg.role,
+      content: msg.content,
+    };
+  });
+
   const payload: OpenRouterPayload = {
     model,
-    messages,
+    messages: wireMessages,
     temperature: 0.1, // Low temperature for deterministic card selection and formatting
-    reasoning: { effort: "minimal" },
+    max_tokens: maxTokens,
   };
-  if (useJsonFormat) {
+  if (compat.includeReasoning) {
+    payload.reasoning = { effort: "minimal" };
+  }
+  if (compat.useJsonFormat) {
     payload.response_format = { type: "json_object" };
   }
   return payload;
@@ -98,39 +158,68 @@ function cleanErrorMessage(
   return details || statusText || "Unknown error";
 }
 
-/**
- * OpenRouter LLM HTTP client wrapper using the global fetch API.
- * Works in React Native / Expo. Jest tests should mock global fetch.
- */
-export async function callOpenRouter(
-  apiKey: string,
+function isCompatRetryableStatus(status: number): boolean {
+  return status === 400 || status === 422;
+}
+
+async function executeWithCompatRetry(
   model: string,
-  apiUrl: string,
   messages: ChatMessage[],
-  timeoutMs = 20000,
-  useJsonFormat = true,
+  useJsonFormat: boolean,
+  maxTokens: number,
+  sendPayload: (payload: OpenRouterPayload) => Promise<string>,
 ): Promise<string> {
-  const isJest =
-    typeof process !== "undefined" && process.env && process.env.JEST_WORKER_ID;
-
-  if (isJest) {
-    return callOpenRouterNode(
-      apiKey,
-      model,
-      apiUrl,
-      messages,
-      timeoutMs,
-      useJsonFormat,
-    );
-  }
-
-  const payload = localBuildPayload(model, messages, useJsonFormat);
-  const postData = JSON.stringify(payload);
-
-  gameLogger.info("llm_api_call_start", {
+  const primaryPayload = buildOpenRouterPayload(
     model,
+    messages,
+    useJsonFormat,
+    maxTokens,
+    {
+      useJsonFormat,
+      includeReasoning: true,
+      usePromptCacheControl: true,
+    },
+  );
+  try {
+    return await sendPayload(primaryPayload);
+  } catch (err) {
+    if (
+      err instanceof OpenRouterHttpError &&
+      isCompatRetryableStatus(err.status)
+    ) {
+      gameLogger.warn("llm_api_compat_retry", {
+        model,
+        status: err.status,
+        reason: "stripping_reasoning_response_format_and_cache_control",
+      });
+      const fallbackPayload = buildOpenRouterPayload(
+        model,
+        messages,
+        false,
+        maxTokens,
+        {
+          useJsonFormat: false,
+          includeReasoning: false,
+          usePromptCacheControl: false,
+        },
+      );
+      return await sendPayload(fallbackPayload);
+    }
+    throw err;
+  }
+}
+
+async function sendViaFetch(
+  apiKey: string,
+  apiUrl: string,
+  payload: OpenRouterPayload,
+  timeoutMs: number,
+): Promise<string> {
+  const postData = JSON.stringify(payload);
+  gameLogger.info("llm_api_call_start", {
+    model: payload.model,
     apiUrl,
-    messageCount: messages.length,
+    messageCount: payload.messages.length,
     timeoutMs,
   });
 
@@ -165,7 +254,8 @@ export async function callOpenRouter(
         response.statusText,
         errorText,
       );
-      throw new Error(
+      throw new OpenRouterHttpError(
+        response.status,
         `OpenRouter API error (HTTP ${response.status}): ${friendlyDetails}`,
       );
     }
@@ -201,16 +291,43 @@ export async function callOpenRouter(
 }
 
 /**
- * Fallback implementation using Node.js native https module for Jest/Node CLI environments.
- * This completely avoids issues with react-native fetch polyfills/stubs.
+ * OpenRouter LLM HTTP client wrapper using the global fetch API.
+ * Works in React Native / Expo. Uses Node `https` under Jest.
+ * Automatically retries once on HTTP 400/422 with a stripped compatibility payload.
  */
-function callOpenRouterNode(
+export async function callOpenRouter(
   apiKey: string,
   model: string,
   apiUrl: string,
   messages: ChatMessage[],
-  timeoutMs: number,
+  timeoutMs = 20000,
   useJsonFormat = true,
+  maxTokens = DEFAULT_MAX_TOKENS,
+): Promise<string> {
+  const isJest =
+    typeof process !== "undefined" && process.env && process.env.JEST_WORKER_ID;
+
+  return executeWithCompatRetry(
+    model,
+    messages,
+    useJsonFormat,
+    maxTokens,
+    (payload) =>
+      isJest
+        ? sendViaNodeHttps(apiKey, apiUrl, payload, timeoutMs)
+        : sendViaFetch(apiKey, apiUrl, payload, timeoutMs),
+  );
+}
+
+/**
+ * Fallback implementation using Node.js native https module for Jest/Node CLI environments.
+ * This completely avoids issues with react-native fetch polyfills/stubs.
+ */
+function sendViaNodeHttps(
+  apiKey: string,
+  apiUrl: string,
+  payload: OpenRouterPayload,
+  timeoutMs: number,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     try {
@@ -225,9 +342,7 @@ function callOpenRouterNode(
         );
       }
 
-      const payload = localBuildPayload(model, messages, useJsonFormat);
       const postData = JSON.stringify(payload);
-
       const url = new URL(apiUrl);
       const options = {
         hostname: url.hostname,
@@ -245,9 +360,9 @@ function callOpenRouterNode(
       };
 
       gameLogger.info("llm_api_call_start", {
-        model,
+        model: payload.model,
         apiUrl,
-        messageCount: messages.length,
+        messageCount: payload.messages.length,
         timeoutMs,
         transport: "node-https",
       });
@@ -279,7 +394,8 @@ function callOpenRouterNode(
               body,
             );
             finishError(
-              new Error(
+              new OpenRouterHttpError(
+                statusCode,
                 `OpenRouter API error (HTTP ${statusCode}): ${friendlyDetails}`,
               ),
             );
@@ -387,6 +503,7 @@ export async function testOpenRouterConnection(
       messages,
       12000,
       false,
+      32,
     );
     const cleaned = result.trim().toLowerCase();
 
