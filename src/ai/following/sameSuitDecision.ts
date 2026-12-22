@@ -1,3 +1,4 @@
+import { findPairsInCardList } from "../../game/publicCardTracking";
 import {
   Card,
   Combo,
@@ -169,27 +170,9 @@ function getRequiredPairs(
  * Find all possible pairs from available cards and return as Combo objects
  */
 function findAllPairs(cards: Card[]): Combo[] {
-  // Group cards by commonId
-  const commonIdGroups = new Map<string, Card[]>();
-  cards.forEach((card) => {
-    const key = card.commonId;
-    if (!commonIdGroups.has(key)) {
-      commonIdGroups.set(key, []);
-    }
-    commonIdGroups.get(key)?.push(card);
-  });
-
-  // Create Combo objects for each pair
-  const pairCombos: Combo[] = [];
-  commonIdGroups.forEach((group) => {
-    if (group.length >= 2) {
-      pairCombos.push({
-        type: ComboType.Pair,
-        cards: [group[0], group[1]],
-        value: 0, // Will be calculated by strategic value functions
-      });
-    }
-  });
-
-  return pairCombos;
+  return findPairsInCardList(cards).map((pairCards) => ({
+    type: ComboType.Pair,
+    cards: pairCards,
+    value: 0, // Will be calculated by strategic value functions
+  }));
 }

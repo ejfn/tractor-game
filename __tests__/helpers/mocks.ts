@@ -65,6 +65,7 @@ export function createMockCardMemory(): MemoryContext {
     trumpCardsPlayed: 0,
     pointCardsPlayed: 0,
     leadTrumpPairsPlayed: 0,
+    trumpPairsPlayed: 0,
     suitDistribution: {},
     tricksAnalyzed: 0,
     playerMemories: {
@@ -74,6 +75,10 @@ export function createMockCardMemory(): MemoryContext {
         suitVoids: new Set(),
         trumpVoid: false,
         trumpUsed: 0,
+        pairVoidSuits: new Set(),
+        tractorVoidSuits: new Set(),
+        trumpPairVoid: false,
+        trumpTractorVoid: false,
       },
       [PlayerId.Bot1]: {
         playerId: PlayerId.Bot1,
@@ -81,6 +86,10 @@ export function createMockCardMemory(): MemoryContext {
         suitVoids: new Set(),
         trumpVoid: false,
         trumpUsed: 0,
+        pairVoidSuits: new Set(),
+        tractorVoidSuits: new Set(),
+        trumpPairVoid: false,
+        trumpTractorVoid: false,
       },
       [PlayerId.Bot2]: {
         playerId: PlayerId.Bot2,
@@ -88,6 +97,10 @@ export function createMockCardMemory(): MemoryContext {
         suitVoids: new Set(),
         trumpVoid: false,
         trumpUsed: 0,
+        pairVoidSuits: new Set(),
+        tractorVoidSuits: new Set(),
+        trumpPairVoid: false,
+        trumpTractorVoid: false,
       },
       [PlayerId.Bot3]: {
         playerId: PlayerId.Bot3,
@@ -95,6 +108,10 @@ export function createMockCardMemory(): MemoryContext {
         suitVoids: new Set(),
         trumpVoid: false,
         trumpUsed: 0,
+        pairVoidSuits: new Set(),
+        tractorVoidSuits: new Set(),
+        trumpPairVoid: false,
+        trumpTractorVoid: false,
       },
     },
 

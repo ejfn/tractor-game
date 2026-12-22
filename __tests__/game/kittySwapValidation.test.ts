@@ -187,4 +187,30 @@ describe("Bot Kitty Swap Bug", () => {
       ); // Remove 8 from 32 = 24 (wrong!)
     }).toThrow("After kitty swap, player bot1 should have 25 cards, but has");
   });
+
+  test("putbackKittyCards throws explicit duplicate card IDs error", () => {
+    const dupCard = Card.createCard(Suit.Clubs, Rank.Three, 0);
+    const dupState = createGameState({
+      gamePhase: GamePhase.KittySwap,
+    });
+    dupState.players[1].hand = [
+      dupCard,
+      ...Array.from({ length: 32 }, (_, i) =>
+        Card.createCard(Suit.Spades, Rank.Four, i % 2 === 0 ? 0 : 1),
+      ),
+    ];
+    const dupSelection = [
+      dupCard,
+      dupCard,
+      Card.createCard(Suit.Diamonds, Rank.Four, 0),
+      Card.createCard(Suit.Diamonds, Rank.Five, 0),
+      Card.createCard(Suit.Diamonds, Rank.Six, 0),
+      Card.createCard(Suit.Diamonds, Rank.Seven, 0),
+      Card.createCard(Suit.Diamonds, Rank.Eight, 0),
+      Card.createCard(Suit.Diamonds, Rank.Nine, 0),
+    ];
+    expect(() =>
+      putbackKittyCards(dupState, dupSelection, PlayerId.Bot1),
+    ).toThrow(/Duplicate card IDs selected/);
+  });
 });

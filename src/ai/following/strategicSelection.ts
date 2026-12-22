@@ -3,17 +3,27 @@ import {
   isBiggestInSuit,
   isTrump,
 } from "../../game/cardValue";
-import { Card, Combo, ComboType, TrumpInfo } from "../../types";
+import { groupCardsByCommonId } from "../../game/publicCardTracking";
 import { findAllTractors } from "../../game/tractorLogic";
+import {
+  Card,
+  Combo,
+  ComboType,
+  PlayableSuit,
+  Suit,
+  TrumpInfo,
+} from "../../types";
 
 /**
- * Strategic Selection Functions for Enhanced Following V2
- *
- * Core utilities for strategic card and combo selection with unified APIs.
- * These replace dependencies on the V1 following/ modules.
+ * Optional tactical hints for suit-shortening / void-creation and live boss protection.
+ * Passed as a trailing optional argument so all legacy call signatures remain intact.
  */
-
-// =============== CORE SELECTION UTILITIES ===============
+export interface StrategicSelectionOptions {
+  suitLengths?: Partial<Record<PlayableSuit, number>>;
+  hasTrumpForRuffing?: boolean;
+  futureBossCardIds?: Set<string>;
+  isFinalTrick?: boolean;
+}
 
 /**
  * Helper function to determine if a pair combo is part of a tractor in a set of tractors
@@ -31,14 +41,6 @@ function isPairInTractor(pair: Combo, tractors: Combo[]): boolean {
 
 /**
  * Core combo selection function - selects combo(s) based on strategic value
- *
- * @param validCombos - Array of combos to choose from
- * @param trumpInfo - Current trump information
- * @param mode - Strategic value calculation mode
- * @param direction - Whether to select highest or lowest value
- * @param requiredComboLength - Number of combos to select (default 1)
- * @param playerHand - Optional full player hand for tractor preservation
- * @returns Selected combo cards
  */
 export function selectComboByStrategicValue(
   validCombos: Combo[],
@@ -47,6 +49,7 @@ export function selectComboByStrategicValue(
   direction: "highest" | "lowest",
   requiredComboLength: number = 1,
   playerHand?: Card[],
+  options?: StrategicSelectionOptions,
 ): Card[] {
   if (validCombos.length === 0) {
     throw new Error("selectComboByStrategicValue called with no valid combos");
@@ -62,15 +65,13 @@ export function selectComboByStrategicValue(
       mode,
       direction,
       requiredComboLength,
+      options,
     );
   }
 
-  // For non-single combos (pairs, tractors), use original combo-based selection
-  // TRACTOR PRESERVATION: If playerHand is provided, identify tractors to preserve them
+  // For non-single combos (pairs, tractors), use tractor-aware combo selection
   const tractors = playerHand ? findAllTractors(playerHand, trumpInfo) : [];
 
-  // Soft penalties preserve pairs/tractors within the same tier without overriding
-  // stronger tiers (e.g. Jokers, trump ranks, trumps) or high-point cards.
   const TRACTOR_PRESERVATION_PENALTY = 25;
 
   const comboScores = validCombos.map((combo) => {
@@ -91,7 +92,6 @@ export function selectComboByStrategicValue(
     };
   });
 
-  // Sort by effective score (bounded tractor penalty), tie-breaking on preserving tractors
   comboScores.sort((a, b) => {
     if (a.score !== b.score) {
       return direction === "highest" ? b.score - a.score : a.score - b.score;
@@ -102,21 +102,14 @@ export function selectComboByStrategicValue(
     return 0;
   });
 
-  // Select the required number of combos and return all their cards
   const selectedCombos = comboScores.slice(0, requiredComboLength);
   return selectedCombos.flatMap(({ combo }) => combo.cards);
 }
 
 /**
- * Core card selection function - selects cards based on strategic value
- * GAME RULE: Preserve pairs when possible - pairs are more valuable than singles
- *
- * @param cards - Array of cards to choose from
- * @param trumpInfo - Current trump information
- * @param mode - Strategic value calculation mode
- * @param direction - Whether to select highest or lowest value
- * @param requiredLength - Number of cards to select
- * @returns Selected cards
+ * Core card selection function - selects cards based on strategic value.
+ * Preserves pairs within tier on "lowest", protects suit bosses, and optionally
+ * prefers suit-shortening / void-creation discards when `options` are supplied.
  */
 export function selectCardsByStrategicValue(
   cards: Card[],
@@ -124,58 +117,77 @@ export function selectCardsByStrategicValue(
   mode: "contribute" | "strategic" | "basic",
   direction: "highest" | "lowest",
   requiredLength: number = 1,
+  options?: StrategicSelectionOptions,
 ): Card[] {
   if (cards.length === 0) {
     return [];
   }
 
-  // PAIR PRESERVATION LOGIC: Identify pairs and unpaired cards
   const { pairedCards, unpairedCards } = categorizePairs(cards);
 
-  // Bounded pair preservation penalty (only applied for "lowest"):
-  // preserves pairs over same-tier non-points without discarding Jokers/trumps/bosses
-  // or refusing to break 5-5 when contributing; "highest" never penalizes pairs.
   const pairPenalty = mode === "contribute" ? 8 : 16;
   const BOSS_PROTECTION_BONUS = 20;
+  const SINGLETON_VOID_DISCOUNT = -12;
+  const DOUBLETON_VOID_DISCOUNT = -6;
 
-  // Calculate strategic value for unpaired cards (prefer these for singles)
-  const unpairedScores = unpairedCards.map((card) => {
+  const shouldShortenSuits =
+    mode === "strategic" &&
+    direction === "lowest" &&
+    Boolean(options?.hasTrumpForRuffing) &&
+    !options?.isFinalTrick &&
+    Boolean(options?.suitLengths);
+
+  const scoreCard = (card: Card, isPaired: boolean) => {
     const rawScore = calculateCardStrategicValue(card, trumpInfo, mode);
+    const cardIsTrump = isTrump(card, trumpInfo);
+    const isBoss =
+      !cardIsTrump &&
+      (Boolean(options?.futureBossCardIds?.has(card.id)) ||
+        isBiggestInSuit(card, trumpInfo));
+
     const bossBonus =
-      mode === "strategic" &&
-      direction === "lowest" &&
-      !isTrump(card, trumpInfo) &&
-      isBiggestInSuit(card, trumpInfo)
+      mode === "strategic" && direction === "lowest" && isBoss
         ? BOSS_PROTECTION_BONUS
         : 0;
+
+    // Suit-shortening / void-creation discount for unpaired, non-point, non-boss off-suit cards
+    let voidCreationAdjustment = 0;
+    if (
+      shouldShortenSuits &&
+      !isPaired &&
+      !cardIsTrump &&
+      !isBoss &&
+      card.points === 0 &&
+      card.suit !== Suit.None
+    ) {
+      const suitLen = options?.suitLengths?.[card.suit as PlayableSuit];
+      if (suitLen === 1) {
+        voidCreationAdjustment = SINGLETON_VOID_DISCOUNT;
+      } else if (suitLen === 2) {
+        voidCreationAdjustment = DOUBLETON_VOID_DISCOUNT;
+      }
+    }
+
+    const effectiveScore =
+      direction === "lowest"
+        ? rawScore +
+          bossBonus +
+          voidCreationAdjustment +
+          (isPaired ? pairPenalty : 0)
+        : rawScore;
+
     return {
       card,
-      score: rawScore + bossBonus,
-      isPaired: false,
+      score: effectiveScore,
+      isPaired,
     };
-  });
+  };
 
-  // Calculate strategic value for paired cards (penalized within tier on "lowest" only)
-  const pairedScores = pairedCards.map((card) => {
-    const rawScore = calculateCardStrategicValue(card, trumpInfo, mode);
-    const bossBonus =
-      mode === "strategic" &&
-      direction === "lowest" &&
-      !isTrump(card, trumpInfo) &&
-      isBiggestInSuit(card, trumpInfo)
-        ? BOSS_PROTECTION_BONUS
-        : 0;
-    return {
-      card,
-      score:
-        direction === "lowest" ? rawScore + bossBonus + pairPenalty : rawScore,
-      isPaired: true,
-    };
-  });
+  const allCardScores = [
+    ...unpairedCards.map((c) => scoreCard(c, false)),
+    ...pairedCards.map((c) => scoreCard(c, true)),
+  ];
 
-  const allCardScores = [...unpairedScores, ...pairedScores];
-
-  // Sort by effective score, tie-breaking to preserve pairs
   allCardScores.sort((a, b) => {
     if (a.score !== b.score) {
       return direction === "highest" ? b.score - a.score : a.score - b.score;
@@ -190,8 +202,7 @@ export function selectCardsByStrategicValue(
 }
 
 /**
- * Helper function to categorize cards into paired and unpaired
- * GAME RULE: Pairs are identical cards (same rank AND suit)
+ * Helper function to categorize cards into paired and unpaired using canonical `groupCardsByCommonId`.
  */
 function categorizePairs(cards: Card[]): {
   pairedCards: Card[];
@@ -199,27 +210,12 @@ function categorizePairs(cards: Card[]): {
 } {
   const pairedCards: Card[] = [];
   const unpairedCards: Card[] = [];
-  const cardCounts = new Map<string, Card[]>();
+  const cardCounts = groupCardsByCommonId(cards);
 
-  // Group cards by commonId (rank + suit)
-  for (const card of cards) {
-    const key = card.commonId;
-    if (!cardCounts.has(key)) {
-      cardCounts.set(key, []);
-    }
-    const cardGroup = cardCounts.get(key);
-    if (cardGroup) {
-      cardGroup.push(card);
-    }
-  }
-
-  // Categorize based on count
   for (const cardGroup of cardCounts.values()) {
     if (cardGroup.length >= 2) {
-      // These cards form pairs - add them to paired list
       pairedCards.push(...cardGroup);
     } else {
-      // Single cards - safe to use without breaking pairs
       unpairedCards.push(...cardGroup);
     }
   }
@@ -229,12 +225,12 @@ function categorizePairs(cards: Card[]): {
 
 /**
  * Strategic disposal function - selects cards for disposal scenarios
- * Redirects to selectCardsByStrategicValue with "lowest" direction for disposal
  */
 export function selectStrategicDisposal(
   cards: Card[],
   trumpInfo: TrumpInfo,
   requiredLength: number,
+  options?: StrategicSelectionOptions,
 ): Card[] {
   return selectCardsByStrategicValue(
     cards,
@@ -242,5 +238,6 @@ export function selectStrategicDisposal(
     "strategic",
     "lowest",
     requiredLength,
+    options,
   );
 }

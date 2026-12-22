@@ -1,6 +1,10 @@
 import { Card, GameContext, GameState, PlayerId, TrumpInfo } from "../../types";
 import { gameLogger } from "../../utils/gameLogger";
-import { selectCardsByStrategicValue } from "./strategicSelection";
+import { getOrBuildPerception } from "../perception";
+import {
+  StrategicSelectionOptions,
+  selectCardsByStrategicValue,
+} from "./strategicSelection";
 import { SuitAvailabilityResult } from "./suitAvailabilityAnalysis";
 import { shouldContributeToTeammate } from "./teammateAnalysis";
 
@@ -60,6 +64,14 @@ export function handleInsufficientScenario(
     currentPlayerId,
   );
 
+  const perception = getOrBuildPerception(context, gameState, currentPlayerId);
+  const discardOptions: StrategicSelectionOptions = {
+    suitLengths: perception.suitLengths,
+    hasTrumpForRuffing: perception.trumpCount >= 1,
+    futureBossCardIds: perception.futureBossCardIds,
+    isFinalTrick: perception.endgame.isFinalTrick,
+  };
+
   // Get cross-suit cards for filling (including trump)
   const crossSuitCards = playerHand.filter(
     (card) => !analysis.remainingCards?.includes(card),
@@ -72,6 +84,7 @@ export function handleInsufficientScenario(
         "contribute",
         "lowest",
         shortfall,
+        discardOptions,
       )
     : selectCardsByStrategicValue(
         crossSuitCards,
@@ -79,6 +92,7 @@ export function handleInsufficientScenario(
         "strategic",
         "lowest",
         shortfall,
+        discardOptions,
       );
 
   selectedCards.push(...fillCards);

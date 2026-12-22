@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it } from "@jest/globals";
 import { isTrump } from "../../src/game/cardValue";
-import { analyzeComboStructure } from "../../src/game/multiComboAnalysis";
+import {
+  analyzeComboStructure,
+  canMatchTractorSizes,
+  matchesRequiredComponents,
+} from "../../src/game/multiComboAnalysis";
+import { validateMultiComboFollowing } from "../../src/game/playValidation";
 import { Rank, Suit, TrumpInfo } from "../../src/types";
 import { Card } from "../../src/types/card";
 
@@ -140,6 +145,81 @@ describe("Multi-Combo Structure Analysis Tests", () => {
 
       expect(structure?.totalPairs).toBe(1);
       expect(structure?.totalLength).toBe(3); // 2 cards in pair + 1 single
+    });
+  });
+
+  describe("Tractor size decomposition & anti-cheat matching", () => {
+    it("validateAntiCheatStructure does not soft-lock on two disjoint 2-pair tractors", () => {
+      const localTrump: TrumpInfo = {
+        trumpRank: Rank.Two,
+        trumpSuit: Suit.Hearts,
+      };
+      const lead = [
+        Card.createCard(Suit.Spades, Rank.Ace, 0),
+        Card.createCard(Suit.Spades, Rank.Ace, 1),
+        Card.createCard(Suit.Spades, Rank.King, 0),
+        Card.createCard(Suit.Spades, Rank.King, 1),
+        Card.createCard(Suit.Spades, Rank.Queen, 0),
+        Card.createCard(Suit.Spades, Rank.Queen, 1),
+        Card.createCard(Suit.Spades, Rank.Jack, 0),
+      ];
+      const leadStructure = analyzeComboStructure(lead, localTrump);
+      expect(leadStructure).not.toBeNull();
+      if (!leadStructure) return;
+
+      const hand = [
+        Card.createCard(Suit.Spades, Rank.Three, 0),
+        Card.createCard(Suit.Spades, Rank.Three, 1),
+        Card.createCard(Suit.Spades, Rank.Four, 0),
+        Card.createCard(Suit.Spades, Rank.Four, 1),
+        Card.createCard(Suit.Spades, Rank.Six, 0),
+        Card.createCard(Suit.Spades, Rank.Six, 1),
+        Card.createCard(Suit.Spades, Rank.Seven, 0),
+        Card.createCard(Suit.Spades, Rank.Seven, 1),
+      ];
+      const played = hand.slice(0, 7);
+      expect(
+        validateMultiComboFollowing(played, leadStructure, hand, localTrump),
+      ).toBe(true);
+    });
+
+    it("canMatchTractorSizes handles [4] -> [2,2] and rejects [4,2] -> [3,3]", () => {
+      expect(canMatchTractorSizes([4], [2, 2])).toBe(true);
+      expect(canMatchTractorSizes([4, 2], [3, 3])).toBe(false);
+
+      const localTrump: TrumpInfo = {
+        trumpRank: Rank.Two,
+        trumpSuit: Suit.Hearts,
+      };
+      const req = analyzeComboStructure(
+        [
+          Card.createCard(Suit.Spades, Rank.Ace, 0),
+          Card.createCard(Suit.Spades, Rank.Ace, 1),
+          Card.createCard(Suit.Spades, Rank.King, 0),
+          Card.createCard(Suit.Spades, Rank.King, 1),
+          Card.createCard(Suit.Spades, Rank.Jack, 0),
+          Card.createCard(Suit.Spades, Rank.Jack, 1),
+          Card.createCard(Suit.Spades, Rank.Ten, 0),
+          Card.createCard(Suit.Spades, Rank.Ten, 1),
+        ],
+        localTrump,
+      );
+      const fourPair = analyzeComboStructure(
+        [
+          Card.createCard(Suit.Hearts, Rank.Three, 0),
+          Card.createCard(Suit.Hearts, Rank.Three, 1),
+          Card.createCard(Suit.Hearts, Rank.Four, 0),
+          Card.createCard(Suit.Hearts, Rank.Four, 1),
+          Card.createCard(Suit.Hearts, Rank.Five, 0),
+          Card.createCard(Suit.Hearts, Rank.Five, 1),
+          Card.createCard(Suit.Hearts, Rank.Six, 0),
+          Card.createCard(Suit.Hearts, Rank.Six, 1),
+        ],
+        localTrump,
+      );
+      expect(
+        req && fourPair ? matchesRequiredComponents(fourPair, req) : false,
+      ).toBe(true);
     });
   });
 });

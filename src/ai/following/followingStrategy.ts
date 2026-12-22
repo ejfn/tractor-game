@@ -1,5 +1,6 @@
 import { isTrump } from "../../game/cardValue";
-import { getComboType } from "../../game/comboDetection";
+import { classifyComboType } from "../../game/publicCardTracking";
+import { getOrBuildPerception } from "../perception";
 import { isValidPlay } from "../../game/playValidation";
 import {
   Card,
@@ -38,7 +39,7 @@ export function selectFollowingPlay(
   gameState: GameState,
   currentPlayerId: PlayerId,
 ): Card[] {
-  // Phase 2: Performance tracking start
+  // Performance tracking start
   const startTime = performance.now();
 
   // Get current player from game state first
@@ -61,9 +62,12 @@ export function selectFollowingPlay(
     throw new Error("No leading cards found in current trick");
   }
 
+  // Ensure single cached AIPerception snapshot is built for this following turn
+  getOrBuildPerception(context, gameState, currentPlayerId);
+
   // Priority 0: Multi-combo handling (reuse existing implementation)
-  const leadingComboType = getComboType(leadingCards, trumpInfo);
-  if (leadingComboType === ComboType.Invalid) {
+  const leadingComboType = classifyComboType(leadingCards, trumpInfo);
+  if (leadingComboType === ComboType.MultiCombo) {
     const multiComboResult = executeMultiComboFollowingAlgorithm(
       leadingCards,
       currentPlayer.hand,
@@ -96,7 +100,7 @@ export function selectFollowingPlay(
     trickPoints: context.trickWinnerAnalysis?.trickPoints ?? 0,
   });
 
-  // Phase 1: Analyze suit availability and classify scenario
+  // Step 1: Analyze suit availability and classify scenario
   const analysis = analyzeSuitAvailability(
     leadingCards,
     currentPlayer.hand,
@@ -113,7 +117,7 @@ export function selectFollowingPlay(
     reasoning: analysis.reasoning,
   });
 
-  // Phase 2: Route to appropriate decision path
+  // Step 2: Route to appropriate decision path
   let selectedCards: Card[];
 
   try {
@@ -143,7 +147,7 @@ export function selectFollowingPlay(
     );
   }
 
-  // Phase 2: Card validation before returning
+  // Card validation before returning
   if (!selectedCards || selectedCards.length === 0) {
     gameLogger.warn("following_empty_selection", {
       player: currentPlayerId,
@@ -210,7 +214,7 @@ export function selectFollowingPlay(
     success: selectedCards.length > 0,
   });
 
-  // Phase 2: Complete performance tracking
+  // Complete performance tracking
   const endTime = performance.now();
   const processingTime = endTime - startTime;
 
@@ -342,9 +346,12 @@ export async function selectFollowingPlayAsync(
     throw new Error("No leading cards found in current trick");
   }
 
+  // Ensure single cached AIPerception snapshot is built for this following turn
+  getOrBuildPerception(context, gameState, currentPlayerId);
+
   // Priority 0: Multi-combo — not ambiguous, delegate to the existing algorithm
-  const leadingComboType = getComboType(leadingCards, trumpInfo);
-  if (leadingComboType === ComboType.Invalid) {
+  const leadingComboType = classifyComboType(leadingCards, trumpInfo);
+  if (leadingComboType === ComboType.MultiCombo) {
     const multiComboResult = executeMultiComboFollowingAlgorithm(
       leadingCards,
       currentPlayer.hand,
@@ -477,5 +484,6 @@ export async function selectFollowingPlayAsync(
     currentPlayerId,
     currentPlayer.hand,
     fallbackCards,
+    context,
   );
 }

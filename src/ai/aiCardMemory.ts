@@ -1,6 +1,10 @@
 import { isTrump } from "../game/cardValue";
+import { getComboType } from "../game/comboDetection";
+import { findPairsInCardList } from "../game/publicCardTracking";
+import { findAllTractors } from "../game/tractorLogic";
 import {
   Card,
+  ComboType,
   GameState,
   MemoryContext,
   PlayableSuit,
@@ -11,7 +15,7 @@ import {
 } from "../types";
 
 /**
- * Phase 3: Card Memory & Counting System
+ * Card Memory & Counting System
  *
  * This module implements sophisticated card tracking and probability-based
  * decision making for AI strategic intelligence.
@@ -30,6 +34,7 @@ export function createMemoryContext(gameState: GameState): MemoryContext {
     trumpCardsPlayed: 0,
     pointCardsPlayed: 0,
     leadTrumpPairsPlayed: 0,
+    trumpPairsPlayed: 0,
     suitDistribution: {},
     playerMemories: {},
     tricksAnalyzed: 0,
@@ -48,6 +53,10 @@ export function createMemoryContext(gameState: GameState): MemoryContext {
       suitVoids: new Set(),
       trumpVoid: false, // Start assuming player has trump cards
       trumpUsed: 0,
+      pairVoidSuits: new Set(),
+      tractorVoidSuits: new Set(),
+      trumpPairVoid: false,
+      trumpTractorVoid: false,
     };
   });
 
@@ -72,18 +81,30 @@ export function createMemoryContext(gameState: GameState): MemoryContext {
 }
 
 /**
- * Analyzes a completed trick to extract card information and patterns
+ * Inspects a single trick (completed or in progress) to track played cards, suit/trump voids,
+ * all trump pairs played (leads + followers), and pair-void / tractor-void deductions.
  */
-function analyzeCompletedTrick(
+function analyzeTrick(
   trick: Trick,
   memory: MemoryContext,
   trumpInfo: TrumpInfo,
+  isCompleted: boolean,
 ): void {
-  // Extract lead card from the first card played
-  const leadCard = trick.plays[0]?.cards[0] || null;
+  if (trick.plays.length === 0) {
+    if (isCompleted) {
+      memory.tricksAnalyzed++;
+    }
+    return;
+  }
+
+  const leadCards = trick.plays[0].cards;
+  const leadCard = leadCards[0] || null;
+  const isLeadTrump = leadCard !== null && isTrump(leadCard, trumpInfo);
   // Only set leadSuit if the lead is NOT trump (pass null for trump leads)
-  const leadSuit =
-    leadCard && !isTrump(leadCard, trumpInfo) ? leadCard.suit : null;
+  const leadSuit = leadCard && !isLeadTrump ? leadCard.suit : null;
+  const leadComboType = getComboType(leadCards, trumpInfo);
+  const leadTractorPairs =
+    leadComboType === ComboType.Tractor ? Math.floor(leadCards.length / 2) : 0;
 
   // Track all plays including leader at plays[0]
   trick.plays.forEach(
@@ -99,31 +120,92 @@ function analyzeCompletedTrick(
           leadSuit,
         );
       });
+
+      // Count ALL trump pairs played (leads + followers + current trick)
+      const trumpCardsInPlay = play.cards.filter((card) =>
+        isTrump(card, trumpInfo),
+      );
+      if (trumpCardsInPlay.length >= 2) {
+        const trumpPairCount = findPairsInCardList(trumpCardsInPlay).length;
+        if (trumpPairCount > 0) {
+          memory.trumpPairsPlayed =
+            (memory.trumpPairsPlayed ?? 0) + trumpPairCount;
+          if (
+            position === "leading" &&
+            trumpCardsInPlay.length === play.cards.length
+          ) {
+            memory.leadTrumpPairsPlayed += trumpPairCount;
+          }
+        }
+      }
+
+      // Pair-void and tractor-void inference for followers of straight Pair/Tractor leads
+      if (
+        position === "following" &&
+        (leadComboType === ComboType.Pair ||
+          leadComboType === ComboType.Tractor)
+      ) {
+        const playerMemory = memory.playerMemories[play.playerId];
+        if (!playerMemory) {
+          return;
+        }
+        const matchingGroupCards = isLeadTrump
+          ? trumpCardsInPlay
+          : play.cards.filter(
+              (c) => !isTrump(c, trumpInfo) && c.suit === leadSuit,
+            );
+        const matchingPairsCount =
+          findPairsInCardList(matchingGroupCards).length;
+
+        if (leadComboType === ComboType.Pair) {
+          if (matchingPairsCount === 0) {
+            if (isLeadTrump) {
+              playerMemory.trumpPairVoid = true;
+            } else if (leadSuit && leadSuit !== Suit.None) {
+              playerMemory.pairVoidSuits?.add(leadSuit as PlayableSuit);
+            }
+          }
+        } else if (leadComboType === ComboType.Tractor) {
+          const matchingTractors = findAllTractors(
+            matchingGroupCards,
+            trumpInfo,
+          );
+          const hasMatchingTractor = matchingTractors.some(
+            (t) => Math.floor(t.cards.length / 2) >= leadTractorPairs,
+          );
+          if (!hasMatchingTractor) {
+            if (isLeadTrump) {
+              playerMemory.trumpTractorVoid = true;
+            } else if (leadSuit && leadSuit !== Suit.None) {
+              playerMemory.tractorVoidSuits?.add(leadSuit as PlayableSuit);
+            }
+          }
+          if (matchingPairsCount < leadTractorPairs) {
+            if (isLeadTrump) {
+              playerMemory.trumpPairVoid = true;
+            } else if (leadSuit && leadSuit !== Suit.None) {
+              playerMemory.pairVoidSuits?.add(leadSuit as PlayableSuit);
+            }
+          }
+        }
+      }
     },
   );
 
-  // Count trump pairs in leading play (first play only)
-  if (trick.plays.length > 0) {
-    const leadCards = trick.plays[0].cards;
-    const allTrump = leadCards.every((card) => isTrump(card, trumpInfo));
-
-    if (allTrump) {
-      // Count identical trump cards and calculate pairs
-      const cardCounts: { [key: string]: number } = {};
-      leadCards.forEach((card) => {
-        cardCounts[card.commonId] = (cardCounts[card.commonId] || 0) + 1;
-      });
-
-      // Add pairs to memory (each group of identical cards contributes pairs)
-      Object.values(cardCounts).forEach((count) => {
-        if (count >= 2) {
-          memory.leadTrumpPairsPlayed += 1;
-        }
-      });
-    }
+  if (isCompleted) {
+    memory.tricksAnalyzed++;
   }
+}
 
-  memory.tricksAnalyzed++;
+/**
+ * Analyzes a completed trick to extract card information and patterns
+ */
+function analyzeCompletedTrick(
+  trick: Trick,
+  memory: MemoryContext,
+  trumpInfo: TrumpInfo,
+): void {
+  analyzeTrick(trick, memory, trumpInfo, true);
 }
 
 /**
@@ -134,28 +216,7 @@ function analyzeCurrentTrick(
   memory: MemoryContext,
   trumpInfo: TrumpInfo,
 ): void {
-  // Extract lead card from the first card played
-  const leadCard = trick.plays[0]?.cards[0] || null;
-  // Only set leadSuit if the lead is NOT trump (pass null for trump leads)
-  const leadSuit =
-    leadCard && !isTrump(leadCard, trumpInfo) ? leadCard.suit : null;
-
-  // Track all plays made so far including leader at plays[0]
-  trick.plays.forEach(
-    (play: { playerId: PlayerId; cards: Card[] }, index: number) => {
-      const position = index === 0 ? "leading" : "following";
-      play.cards.forEach((card: Card) => {
-        processPlayedCard(
-          card,
-          play.playerId,
-          memory,
-          trumpInfo,
-          position,
-          leadSuit,
-        );
-      });
-    },
-  );
+  analyzeTrick(trick, memory, trumpInfo, false);
 }
 
 /**
@@ -172,9 +233,10 @@ function processPlayedCard(
   // Add to global played cards
   memory.playedCards.push(card);
 
-  // Update suit distribution
-  memory.suitDistribution[card.suit] =
-    (memory.suitDistribution[card.suit] ?? 0) + 1;
+  // Update suit distribution (route all trumps, including off-suit trump ranks, to Suit.None)
+  const effectiveSuit = isTrump(card, trumpInfo) ? Suit.None : card.suit;
+  memory.suitDistribution[effectiveSuit] =
+    (memory.suitDistribution[effectiveSuit] ?? 0) + 1;
 
   // Update trump/point counters
   if (isTrump(card, trumpInfo)) {

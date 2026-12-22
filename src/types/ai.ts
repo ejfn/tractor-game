@@ -2,6 +2,7 @@
 
 import { Card, Suit, PlayableSuit, TrumpInfo } from "./card";
 import { PlayerId } from "./core";
+import type { AIPerception } from "../ai/perception/types";
 
 // AI Strategy Enhancement Types
 export enum TrickPosition {
@@ -22,7 +23,6 @@ export interface GameContext {
   // Core Game Info
   isAttackingTeam: boolean; // Is this AI on the attacking team?
   currentPoints: number; // Points collected by attacking team so far
-  cardsRemaining: number; // Cards left in round
   trickPosition: TrickPosition; // Position in current trick
   pointPressure: PointPressure; // Urgency level based on point progress
   currentPlayer: PlayerId;
@@ -31,6 +31,9 @@ export interface GameContext {
 
   // Memory System (always present to avoid nullable complexity)
   memoryContext: MemoryContext;
+
+  // Unified cached public-information perception snapshot (built once per turn)
+  perception?: AIPerception;
 }
 
 // Memory-enhanced context - contains all memory-related analysis
@@ -40,7 +43,8 @@ export interface MemoryContext {
   trumpCardsPlayed: number; // Count of trump cards played
   pointCardsPlayed: number; // Count of point cards played
   leadTrumpPairsPlayed: number; // Count of trump pairs played as leads
-  suitDistribution: Partial<Record<Suit, number>>; // Cards played by suit
+  trumpPairsPlayed?: number; // Count of all trump pairs played (leads + followers + current trick)
+  suitDistribution: Partial<Record<Suit, number>>; // Cards played by suit (Suit.None = Trump Group)
   playerMemories: Record<string, PlayerMemory>; // Memory for each player
   tricksAnalyzed: number; // Number of tricks processed for memory
 
@@ -50,13 +54,17 @@ export interface MemoryContext {
   nextPlayerVoidLed: boolean; // CRITICAL: Strategic trump conservation logic
 }
 
-// Phase 3: Enhanced Card Memory & Probability System
+// Per-player card memory and void tracking
 export interface PlayerMemory {
   playerId: PlayerId;
   knownCards: Card[]; // Cards we've seen this player play
   suitVoids: Set<PlayableSuit>; // Suits this player has shown to be out of
   trumpVoid: boolean; // Whether this player has shown to be out of trump cards
   trumpUsed: number; // The count of trump cards have been played by this player
+  pairVoidSuits?: Set<PlayableSuit>; // Suits where player failed to match a led pair/tractor with a pair
+  tractorVoidSuits?: Set<PlayableSuit>; // Suits where player failed to match a led tractor with a tractor
+  trumpPairVoid?: boolean; // Whether player failed to match a led trump pair/tractor with a trump pair
+  trumpTractorVoid?: boolean; // Whether player failed to match a led trump tractor with a trump tractor
 }
 
 // Enhanced types for real-time trick winner analysis

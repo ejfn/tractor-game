@@ -1,22 +1,21 @@
 import { isTrump } from "../game/cardValue";
+import { generateAllCardsForSuitOrTrump } from "../game/publicCardTracking";
 import {
   Card,
   GameContext,
   GameState,
-  JokerType,
   PlayerId,
   PointPressure,
-  Rank,
   Suit,
   TrickPosition,
   TrickWinnerAnalysis,
-  TrumpInfo,
 } from "../types";
 import {
   createMemoryContext,
   getNextPlayerId,
   isNextPlayerVoidInSuit,
 } from "./aiCardMemory";
+import { buildAIPerception } from "./perception/buildPerception";
 
 /**
  * Analyzes the current game state to provide strategic context for AI decision making
@@ -29,7 +28,6 @@ export function createGameContext(
   // Core game context
   const isAttackingTeam = isPlayerOnAttackingTeam(gameState, playerId);
   const currentPoints = getCurrentAttackingPoints(gameState);
-  const cardsRemaining = calculateCardsRemaining(gameState);
 
   // Analyze current trick winner for enhanced strategy (only if trick has plays)
   const trickWinnerAnalysis =
@@ -37,9 +35,14 @@ export function createGameContext(
       ? analyzeTrickWinner(gameState, playerId)
       : undefined;
   const trickPosition = getTrickPosition(gameState, playerId);
-  const pointPressure = calculatePointPressure(currentPoints, isAttackingTeam);
+  const tricksRemaining = calculateTricksRemaining(gameState);
+  const pointPressure = calculatePointPressure(
+    currentPoints,
+    isAttackingTeam,
+    tricksRemaining,
+  );
 
-  // Create memory context (now returns MemoryContext directly)
+  // Create memory context ONCE per turn
   const memoryContext = createMemoryContext(gameState);
 
   // Calculate nextPlayerVoidLed (resolve index from playerId, not assuming currentPlayerIndex)
@@ -64,20 +67,25 @@ export function createGameContext(
   // Update the nextPlayerVoidLed field
   memoryContext.nextPlayerVoidLed = nextPlayerVoidLed;
 
-  // Return clean GameContext + MemoryContext structure
+  // Build unified cached AIPerception snapshot reusing the single memoryContext
+  const perception = buildAIPerception(gameState, playerId, memoryContext);
+
+  // Return clean GameContext + MemoryContext + cached AIPerception structure
   return {
     // Core Game Info
     isAttackingTeam,
     currentPoints,
-    cardsRemaining,
     trickPosition,
     pointPressure,
     currentPlayer: playerId,
     trumpInfo: gameState.trumpInfo,
     trickWinnerAnalysis,
 
-    // Memory System (optional)
+    // Memory System
     memoryContext,
+
+    // Unified perception snapshot
+    perception,
   };
 }
 
@@ -174,15 +182,14 @@ function getCurrentAttackingPoints(gameState: GameState): number {
 }
 
 /**
- * Calculates how many cards are left in the current round
+ * Calculates approximate tricks remaining per player in the current round
  */
-function calculateCardsRemaining(gameState: GameState): number {
-  // Get average cards remaining from all players
+function calculateTricksRemaining(gameState: GameState): number {
   const totalCardsRemaining = gameState.players.reduce(
     (sum, player) => sum + player.hand.length,
     0,
   );
-  return Math.floor(totalCardsRemaining / 4); // Average per player
+  return Math.floor(totalCardsRemaining / 4);
 }
 
 /**
@@ -236,36 +243,46 @@ export function getTrickPosition(
 }
 
 /**
- * Calculates point pressure based on attacking team's progress and player's team affiliation
- *
- * Point pressure is team-specific:
- * - Attacking team: Low points = HIGH pressure (need to catch up)
- * - Defending team: Low attacking points = LOW pressure (they're winning)
+ * Calculates point pressure based on attacking team's progress, distance to upgrade
+ * boundaries (0 / 40 / 80 / 120 / 160), and remaining tricks.
  */
 function calculatePointPressure(
   currentPoints: number,
   isAttackingTeam: boolean,
+  tricksRemaining: number = 12,
 ): PointPressure {
+  const pointsToFlip = Math.max(0, 80 - currentPoints);
   const progressRatio = currentPoints / 80;
+  const nearUpgradeBoundary =
+    currentPoints === 0 ||
+    Math.abs(currentPoints - 40) <= 15 ||
+    Math.abs(currentPoints - 80) <= 15 ||
+    Math.abs(currentPoints - 120) <= 15 ||
+    Math.abs(currentPoints - 160) <= 15;
+  const lateGame = tricksRemaining <= 6;
 
   if (isAttackingTeam) {
-    // Attacking team: pressure increases as they fall behind
-    if (progressRatio < 0.3) {
-      return PointPressure.HIGH; // < 24 points - need to catch up urgently
-    } else if (progressRatio < 0.7) {
-      return PointPressure.MEDIUM; // 24-56 points - moderate pressure
-    } else {
-      return PointPressure.LOW; // 56+ points - on track or ahead
+    if (pointsToFlip > 0 && lateGame && pointsToFlip <= tricksRemaining * 15) {
+      return PointPressure.HIGH;
     }
+    if (progressRatio < 0.3) {
+      return PointPressure.HIGH;
+    }
+    if (progressRatio < 0.7 || (nearUpgradeBoundary && currentPoints >= 80)) {
+      return PointPressure.MEDIUM;
+    }
+    return PointPressure.LOW;
   } else {
-    // Defending team: pressure increases as attacking team catches up
-    if (progressRatio < 0.3) {
-      return PointPressure.LOW; // < 24 points - defending successfully
-    } else if (progressRatio < 0.7) {
-      return PointPressure.MEDIUM; // 24-56 points - need to tighten defense
-    } else {
-      return PointPressure.HIGH; // 56+ points - attacking team close to winning
+    if (
+      progressRatio >= 0.7 ||
+      (lateGame && pointsToFlip <= 25 && pointsToFlip > 0)
+    ) {
+      return PointPressure.HIGH;
     }
+    if (progressRatio >= 0.3 || (lateGame && nearUpgradeBoundary)) {
+      return PointPressure.MEDIUM;
+    }
+    return PointPressure.LOW;
   }
 }
 
@@ -330,56 +347,6 @@ export function getRemainingUnseenCards(
 
   // Filter out seen cards by deck-specific id
   return allCardsInGroup.filter((card) => !seenCardIds.has(card.id));
-}
-
-/**
- * Helper: Generate all cards for a suit or trump group (2 decks)
- */
-function generateAllCardsForSuitOrTrump(
-  suit: Suit,
-  trumpInfo: TrumpInfo,
-): Card[] {
-  const allCards: Card[] = [];
-
-  if (suit === Suit.None) {
-    // Trump group: all trump cards
-    // Add jokers (4 total: 2 big, 2 small)
-    allCards.push(Card.createJoker(JokerType.Big, 0));
-    allCards.push(Card.createJoker(JokerType.Big, 1));
-    allCards.push(Card.createJoker(JokerType.Small, 0));
-    allCards.push(Card.createJoker(JokerType.Small, 1));
-
-    // Add trump rank cards from all suits (8 total: 2 per suit)
-    [Suit.Spades, Suit.Hearts, Suit.Diamonds, Suit.Clubs].forEach((s) => {
-      allCards.push(Card.createCard(s, trumpInfo.trumpRank, 0));
-      allCards.push(Card.createCard(s, trumpInfo.trumpRank, 1));
-    });
-
-    // Add trump suit cards (excluding trump rank and No-Trump Suit.None, 24 total: 2 per rank)
-    if (trumpInfo.trumpSuit && trumpInfo.trumpSuit !== Suit.None) {
-      Object.values(Rank).forEach((rank) => {
-        if (
-          rank !== Rank.None &&
-          rank !== trumpInfo.trumpRank &&
-          trumpInfo.trumpSuit &&
-          trumpInfo.trumpSuit !== Suit.None
-        ) {
-          allCards.push(Card.createCard(trumpInfo.trumpSuit, rank, 0));
-          allCards.push(Card.createCard(trumpInfo.trumpSuit, rank, 1));
-        }
-      });
-    }
-  } else {
-    // Specific non-trump suit (excluding trump rank cards, 24 total: 2 per rank)
-    Object.values(Rank).forEach((rank) => {
-      if (rank !== Rank.None && rank !== trumpInfo.trumpRank) {
-        allCards.push(Card.createCard(suit, rank, 0));
-        allCards.push(Card.createCard(suit, rank, 1));
-      }
-    });
-  }
-
-  return allCards;
 }
 
 function isTeammate(

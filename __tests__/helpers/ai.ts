@@ -30,7 +30,6 @@ export const createAIGameContext = (
   // Core Game Info
   isAttackingTeam,
   currentPoints,
-  cardsRemaining,
   trickPosition,
   pointPressure,
   currentPlayer,
