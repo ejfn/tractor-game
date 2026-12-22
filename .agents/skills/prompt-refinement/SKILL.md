@@ -17,7 +17,7 @@ Both live in [src/ai/llm/llmPromptTemplates.ts](file:src/ai/llm/llmPromptTemplat
    - `STATIC_LLM_GAME_RULES`: the static, game-wide strategic rules (§1 Objective, §2 Card Strength, §3 Combos & Tractors, §4 Following — Absolute Laws, §5 Reading Options & Strategy, §6 Leading — Strategy Order).
    - `STATIC_LLM_KITTY_SWAP_RULES`: standalone concise rubric used only for Kitty Swap (`PromptMode.KittySwap`), avoiding extra tokens during trick play.
 2. **User prompt — `buildUserPromptTemplate`**: the per-decision template (`PromptMode.Leading`, `PromptMode.Following`, `PromptMode.KittySwap`), filled in by `buildLLMUserPrompt` and `buildLLMKittySwapUserPrompt` in [src/ai/llm/llmGamePrompt.ts](file:src/ai/llm/llmGamePrompt.ts) with the dynamic context for THIS decision:
-   - **Current State**: Player role (attacking/defending), attacking team points, score pressure (`scorePressureStr`), round progress (`roundProgressStr`), trump rank/suit + declarer ID, live unseen off-suit points (`localFormatLiveOffSuitPoints`), plus endgame phase and teammate initiative when non-empty.
+   - **Current State**: Player role (attacking/defending), attacking team points, score pressure (`scorePressureStr`), round progress (`roundProgressStr`), trump rank/suit + declarer ID, live unseen off-suit points (`localFormatLiveOffSuitPoints`), banker-only buried kitty cards & `knownKittyPoints` during Playing, plus endgame phase and teammate initiative when non-empty.
    - **Recent Tricks** & **Confirmed Voids** (omitted when empty on Trick 1 or Kitty Swap).
    - **Active Trick** (when following): Led player, led group, plays so far, seat position, currently winning player (teammate/opponent), and trick points.
    - **Hand** (`## Your Hand`, grouped by suit strongest→weakest with `×N`, `(Trump)`, `[pts]` tags).
@@ -35,7 +35,7 @@ Candidate options in **## Lead Options** / **## Your Options** / **## Kitty Swap
 
 ### Key context
 
-The LLM is consulted ONLY at genuinely ambiguous lead/follow/kitty-swap decisions — forced plays (hand size <= required, forced suit count, single legal combo, single lead candidate, multi-combo follow) are short-circuited in code before the LLM is called, and the engine validates the result with one corrective retry. So refine for **judgement among viable options**, not basic legality. The default target model is small and fast (`google/gemini-3.5-flash-lite` in `src/ai/llm/llmModels.ts`), so keep the prompt dense.
+The LLM is consulted ONLY at genuinely ambiguous lead/follow/kitty-swap decisions — forced plays (hand size <= required, forced suit count, single legal combo, single lead candidate, multi-combo follow, identical card multisets `follow_identical_cards`, interchangeable 0-pt non-boss losers `follow_interchangeable_losers`, and `enough_remaining` forced pairs `follow_forced_pairs`) are short-circuited in code before the LLM is called, and the engine validates the result with one corrective retry. So refine for **judgement among viable options**, not basic legality. The default target model is small and fast (`google/gemini-3.5-flash-lite` in `src/ai/llm/llmModels.ts`), so keep the prompt dense.
 
 ---
 

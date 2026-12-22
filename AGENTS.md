@@ -29,6 +29,8 @@ npx expo start
 
 # Quality checks
 npm run qualitycheck  # Runs typecheck, lint, and test
+npm run test:benchmark  # Runs 2v2 duplicate-deal AI benchmark
+npm run test:simulation # Runs full-game AI simulations
 npm run android       # Android platform
 npm run ios           # iOS platform
 
@@ -57,7 +59,7 @@ enum PointPressure { LOW = 'low', MEDIUM = 'medium', HIGH = 'high' }
 ```
 
 ### File Organization
-- `src/ai/` - AI strategic decision-making (following/, leading/, kittySwap/, trumpDeclaration/, llm/ sub-dirs)
+- `src/ai/` - AI strategic decision-making (`evScoring.ts`, `perception/`, `search/`, `following/`, `leading/`, `kittySwap/`, `trumpDeclaration/`, `llm/`)
 - `src/game/` - Core game logic and rules
 - `src/types/` - Type definitions with clean re-exports
 - `src/utils/` - Shared utilities (game-agnostic helpers, sharedStyles, gameLogger, persistence)
