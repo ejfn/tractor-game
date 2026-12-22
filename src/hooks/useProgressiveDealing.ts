@@ -139,8 +139,28 @@ export function useProgressiveDealing({
   // Check for AI trump declarations
   const checkAIDeclarations = useCallback(
     (currentState: GameState): boolean => {
-      // Check each AI player for trump declaration opportunities
-      const aiPlayers = currentState.players.filter((p) => !p.isHuman);
+      // Check only the player who just received a card (avoids 3x redundant polling & seat bias);
+      // on the final card of dealing, allow all AI players to respond.
+      const totalPlayers = currentState.players.length;
+      const lastDealtIdx = currentState.dealingState
+        ? (currentState.dealingState.currentDealingPlayerIndex +
+            totalPlayers -
+            1) %
+          totalPlayers
+        : -1;
+      const startIdx =
+        currentState.dealingState?.startingDealingPlayerIndex ?? 0;
+
+      const aiPlayers = isDealingComplete(currentState)
+        ? Array.from(
+            { length: totalPlayers },
+            (_, offset) =>
+              currentState.players[(startIdx + offset) % totalPlayers],
+          ).filter((p) => !p.isHuman)
+        : currentState.players.filter(
+            (p, idx) =>
+              !p.isHuman && (lastDealtIdx === -1 || idx === lastDealtIdx),
+          );
 
       for (const aiPlayer of aiPlayers) {
         const aiOptions = getPlayerDeclarationOptions(

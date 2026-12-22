@@ -1,3 +1,4 @@
+import { createGameContext } from "../../src/ai/aiGameContext";
 import { getAIMove } from "../../src/ai/aiLogic";
 import { executeMultiComboFollowingAlgorithm } from "../../src/ai/following/multiComboFollowingStrategy";
 import {
@@ -139,6 +140,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot1,
+        createGameContext(gameState, PlayerId.Bot1),
       );
 
       expect(result).not.toBeNull();
@@ -148,9 +150,11 @@ describe("AI Multi-Combo Following Strategy", () => {
       expect(result.cards).toHaveLength(4);
       expect(result.canBeat).toBe(false); // Can't beat with lower cards
 
-      // Should use best available pair structure
+      // Should match 1 pair + 2 singles by choosing lowest pair (6♠6♠) + low singles (4♠, 5♠), preserving higher pair (7♠7♠)
       const selectedRanks = result.cards.map((card) => card.rank).sort();
-      expect(selectedRanks).toContain(Rank.Seven); // Should use 7♠7♠ pair
+      expect(selectedRanks.filter((r) => r === Rank.Six)).toHaveLength(2);
+      expect(selectedRanks).toContain(Rank.Four);
+      expect(selectedRanks).toContain(Rank.Five);
     });
 
     test("MCF-AI-2: AI should use conservative cards when can't beat", () => {
@@ -191,6 +195,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot1,
+        createGameContext(gameState, PlayerId.Bot1),
       );
 
       expect(result).not.toBeNull();
@@ -252,6 +257,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot1,
+        createGameContext(gameState, PlayerId.Bot1),
       );
 
       expect(result).not.toBeNull();
@@ -304,6 +310,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot1,
+        createGameContext(gameState, PlayerId.Bot1),
       );
 
       expect(result).not.toBeNull();
@@ -370,6 +377,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot2,
+        createGameContext(gameState, PlayerId.Bot2),
       );
 
       expect(result).not.toBeNull();
@@ -424,6 +432,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot1,
+        createGameContext(gameState, PlayerId.Bot1),
       );
 
       expect(result).not.toBeNull();
@@ -503,6 +512,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot2,
+        createGameContext(gameState, PlayerId.Bot2),
       );
 
       expect(result).not.toBeNull();
@@ -585,6 +595,7 @@ describe("AI Multi-Combo Following Strategy", () => {
         playerHand,
         gameState,
         PlayerId.Bot1,
+        createGameContext(gameState, PlayerId.Bot1),
       );
 
       // Should return a response but validate the actual cards returned

@@ -24,10 +24,12 @@ export const getTractorRank = (card: Card, trumpInfo: TrumpInfo): number => {
   if (card.joker === JokerType.Big) return 1018; // Above all suits
   if (card.joker === JokerType.Small) return 1017; // Above all suits
 
-  // Trump rank cards - special handling for cross-suit combinations
+  // Trump rank cards - special handling for cross-suit combinations & No-Trump
+  const hasTrumpSuit =
+    trumpInfo.trumpSuit !== undefined && trumpInfo.trumpSuit !== Suit.None;
   if (card.rank === trumpInfo.trumpRank) {
-    if (card.suit === trumpInfo.trumpSuit) {
-      return 1016; // Trump suit rank - can combine with off-suit ranks
+    if (!hasTrumpSuit || card.suit === trumpInfo.trumpSuit) {
+      return 1016; // Trump suit rank (or No-Trump rank, adjacent to Small Joker 1017)
     } else {
       return 1015; // Off-suit trump rank - all get same rank so they DON'T form tractors with each other
     }
@@ -51,7 +53,11 @@ export const getTractorRank = (card: Card, trumpInfo: TrumpInfo): number => {
 
 // Get suit-based offset to ensure suit separation
 const getSuitOffset = (suit: Suit, trumpInfo: TrumpInfo): number => {
-  if (suit === trumpInfo.trumpSuit) {
+  if (
+    trumpInfo.trumpSuit &&
+    trumpInfo.trumpSuit !== Suit.None &&
+    suit === trumpInfo.trumpSuit
+  ) {
     return 1000; // Trump suit cards get special trump offset
   }
 
@@ -147,82 +153,57 @@ export const findTractorsInContext = (
     }
   });
 
-  // Sort pairs by tractor rank
-  pairs.sort((a, b) => a.rank - b.rank);
-
-  // Find all possible tractors
-  for (let startIdx = 0; startIdx < pairs.length; startIdx++) {
-    for (let endIdx = startIdx + 1; endIdx < pairs.length; endIdx++) {
-      // Skip if both are trump rank cards (handled separately)
-      const startCard = pairs[startIdx].cards[0];
-      const endCard = pairs[endIdx].cards[0];
-      if (
-        startCard.rank === trumpInfo.trumpRank &&
-        endCard.rank === trumpInfo.trumpRank
-      ) {
-        continue;
-      }
-
-      // Check if pairs from startIdx to endIdx form a consecutive tractor
-      let isConsecutive = true;
-      for (let i = startIdx; i < endIdx; i++) {
-        const currentRank = pairs[i].rank;
-        const nextRank = pairs[i + 1].rank;
-
-        if (nextRank - currentRank !== 1) {
-          isConsecutive = false;
-          break;
-        }
-      }
-
-      // If consecutive and has at least 2 pairs, create a tractor
-      if (isConsecutive && endIdx - startIdx + 1 >= 2) {
-        const tractorPairs = pairs.slice(startIdx, endIdx + 1);
-        const tractorCards = tractorPairs.flatMap((pair) => pair.cards);
-
-        // Calculate value based on the highest rank in the tractor
-        const value = Math.max(
-          ...tractorPairs.map((pair) =>
-            calculateCardStrategicValue(pair.cards[0], trumpInfo, "basic"),
-          ),
-        );
-
-        combos.push({
-          type: ComboType.Tractor,
-          cards: tractorCards,
-          value: value,
-        });
-      }
+  // Group pairs by tractor rank so duplicate ranks (e.g. multiple off-suit trump-rank pairs at 1015)
+  // never break consecutive spans and never pair with each other.
+  const pairsByRank = new Map<number, Card[][]>();
+  pairs.forEach((pair) => {
+    const bucket = pairsByRank.get(pair.rank);
+    if (bucket) {
+      bucket.push(pair.cards);
+    } else {
+      pairsByRank.set(pair.rank, [pair.cards]);
     }
-  }
+  });
 
-  // Trump rank cross-suit tractors: generate ALL combinations of trump suit + off-suit pairs
-  const trumpRankPairs = pairs.filter(
-    (pair) => pair.cards[0].rank === trumpInfo.trumpRank,
-  );
-  const trumpSuitPairs = trumpRankPairs.filter(
-    (pair) => pair.cards[0].suit === trumpInfo.trumpSuit,
-  );
-  const offSuitPairs = trumpRankPairs.filter(
-    (pair) => pair.cards[0].suit !== trumpInfo.trumpSuit,
-  );
+  const sortedRanks = Array.from(pairsByRank.keys()).sort((a, b) => a - b);
 
-  if (trumpSuitPairs.length > 0 && offSuitPairs.length > 0) {
-    // Each trump suit pair can combine with each off-suit pair
-    for (const trumpPair of trumpSuitPairs) {
-      for (const offSuitPair of offSuitPairs) {
-        const tractorCards = [...trumpPair.cards, ...offSuitPair.cards];
-        const value = Math.max(
-          calculateCardStrategicValue(trumpPair.cards[0], trumpInfo, "basic"),
-          calculateCardStrategicValue(offSuitPair.cards[0], trumpInfo, "basic"),
-        );
+  // Emit Cartesian product choosing 1 pair per rank bucket for every consecutive run of length >= 2
+  const emitRunTractors = (
+    runRanks: number[],
+    index: number,
+    chosenPairs: Card[][],
+  ): void => {
+    if (index === runRanks.length) {
+      const tractorCards = chosenPairs.flat();
+      const value = Math.max(
+        ...chosenPairs.map((pairCards) =>
+          calculateCardStrategicValue(pairCards[0], trumpInfo, "basic"),
+        ),
+      );
+      combos.push({
+        type: ComboType.Tractor,
+        cards: tractorCards,
+        value,
+      });
+      return;
+    }
 
-        combos.push({
-          type: ComboType.Tractor,
-          cards: tractorCards,
-          value: value,
-        });
+    const bucket = pairsByRank.get(runRanks[index]);
+    if (!bucket) return;
+    for (const pairCards of bucket) {
+      chosenPairs.push(pairCards);
+      emitRunTractors(runRanks, index + 1, chosenPairs);
+      chosenPairs.pop();
+    }
+  };
+
+  for (let startIdx = 0; startIdx < sortedRanks.length; startIdx++) {
+    for (let endIdx = startIdx + 1; endIdx < sortedRanks.length; endIdx++) {
+      if (sortedRanks[endIdx] - sortedRanks[endIdx - 1] !== 1) {
+        break;
       }
+      const runRanks = sortedRanks.slice(startIdx, endIdx + 1);
+      emitRunTractors(runRanks, 0, []);
     }
   }
 

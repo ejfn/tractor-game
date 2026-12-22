@@ -40,7 +40,10 @@ export const createDeck = (): Card[] => {
 };
 
 // Shuffle deck using individual deck shuffling then combined shuffling for enhanced randomness
-export const shuffleDeck = (deck: Card[]): Card[] => {
+export const shuffleDeck = (
+  deck: Card[],
+  rng: () => number = Math.random,
+): Card[] => {
   // Separate the two decks by deckId
   const deck0Cards = deck.filter((card) => card.deckId === 0);
   const deck1Cards = deck.filter((card) => card.deckId === 1);
@@ -49,7 +52,7 @@ export const shuffleDeck = (deck: Card[]): Card[] => {
   const shuffleCards = (cards: Card[]): Card[] => {
     const shuffled = [...cards];
     for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(rng() * (i + 1));
       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
     return shuffled;
@@ -87,11 +90,11 @@ export function initializeTrumpDeclarationState(): TrumpDeclarationState {
   };
 }
 
-export function getRandomBotIndices(): number[] {
+export function getRandomBotIndices(rng: () => number = Math.random): number[] {
   const pool = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
   // Fisher-Yates shuffle for uniform distribution
   for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(rng() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
   return pool.slice(0, 3);
@@ -100,8 +103,8 @@ export function getRandomBotIndices(): number[] {
 /**
  * Initialize a new game with default settings
  */
-export const initializeGame = (): GameState => {
-  const randomIndices = getRandomBotIndices();
+export const initializeGame = (rng: () => number = Math.random): GameState => {
+  const randomIndices = getRandomBotIndices(rng);
 
   // Create players (1 human, 3 AI)
   const players: Player[] = [
@@ -151,7 +154,7 @@ export const initializeGame = (): GameState => {
   ];
 
   // Create and shuffle deck
-  const deck = shuffleDeck(createDeck());
+  const deck = shuffleDeck(createDeck(), rng);
 
   // Initialize game state
   const gameState: GameState = {

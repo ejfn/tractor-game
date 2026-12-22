@@ -122,7 +122,11 @@ describe("Unattended Game Simulation", () => {
                 process.env.OPENROUTER_API_URL ||
                 "https://openrouter.ai/api/v1/chat/completions",
               timeoutMs: 25000,
-              applyToPlayers: ["bot1", "bot2", "bot3"],
+              applyToPlayers: process.env.LLM_PLAYERS
+                ? process.env.LLM_PLAYERS.split(",")
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                : ["bot1", "bot3"],
             });
           }
           return null;

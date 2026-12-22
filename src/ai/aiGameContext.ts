@@ -31,20 +31,24 @@ export function createGameContext(
   const currentPoints = getCurrentAttackingPoints(gameState);
   const cardsRemaining = calculateCardsRemaining(gameState);
 
-  // Analyze current trick winner for enhanced strategy (only if trick exists)
-  const trickWinnerAnalysis = gameState.currentTrick
-    ? analyzeTrickWinner(gameState, playerId)
-    : undefined;
+  // Analyze current trick winner for enhanced strategy (only if trick has plays)
+  const trickWinnerAnalysis =
+    gameState.currentTrick && gameState.currentTrick.plays.length > 0
+      ? analyzeTrickWinner(gameState, playerId)
+      : undefined;
   const trickPosition = getTrickPosition(gameState, playerId);
   const pointPressure = calculatePointPressure(currentPoints, isAttackingTeam);
 
   // Create memory context (now returns MemoryContext directly)
   const memoryContext = createMemoryContext(gameState);
 
-  // Calculate nextPlayerVoidLed (CRITICAL: preserve exact logic)
+  // Calculate nextPlayerVoidLed (resolve index from playerId, not assuming currentPlayerIndex)
   let nextPlayerVoidLed = false;
   const leadCard = gameState.currentTrick?.plays[0]?.cards[0];
-  const nextPlayerId = getNextPlayerId(gameState, gameState.currentPlayerIndex);
+  const playerIndex = gameState.players.findIndex((p) => p.id === playerId);
+  const resolvedPlayerIndex =
+    playerIndex !== -1 ? playerIndex : gameState.currentPlayerIndex;
+  const nextPlayerId = getNextPlayerId(gameState, resolvedPlayerIndex);
 
   if (leadCard && nextPlayerId) {
     const leadSuit = isTrump(leadCard, gameState.trumpInfo)
@@ -87,9 +91,12 @@ export function analyzeTrickWinner(
 ): TrickWinnerAnalysis {
   const currentTrick = gameState.currentTrick;
 
-  // This function should only be called when there's an active trick
+  // This function should only be called when there's an active trick with at least one play
   if (!currentTrick) {
     throw new Error("analyzeTrickWinner called with no active trick");
+  }
+  if (currentTrick.plays.length === 0) {
+    throw new Error("analyzeTrickWinner called with no active plays in trick");
   }
 
   const currentWinner =
@@ -292,48 +299,37 @@ export function getRemainingUnseenCards(
       ? isTrump(card, trumpInfo)
       : !isTrump(card, trumpInfo) && card.suit === suit;
 
-  // Get all seen cards
-  const seenCards = new Set<string>();
+  // Get all seen deck-specific card IDs (in a 2-deck game, seeing 1 copy must not erase both)
+  const seenCardIds = new Set<string>();
 
-  // 1. All played cards from memory
+  // 1. All played cards from memory (includes currentTrick via createMemoryContext)
   cardMemory.playedCards.forEach((card) => {
     if (belongsToGroup(card)) {
-      seenCards.add(card.commonId);
+      seenCardIds.add(card.id);
     }
   });
 
-  // 2. Current trick cards (if not already in played cards)
-  const currentTrick = gameState.currentTrick;
-  if (currentTrick) {
-    currentTrick.plays.forEach((play) => {
-      play.cards.forEach((card) => {
-        if (belongsToGroup(card)) {
-          seenCards.add(card.commonId);
-        }
-      });
-    });
-  }
-
-  // 3. Current player's hand
+  // 2. Current player's hand
   currentPlayer.hand.forEach((card) => {
     if (belongsToGroup(card)) {
-      seenCards.add(card.commonId);
+      seenCardIds.add(card.id);
     }
   });
 
-  // 4. Kitty cards (if current player is round starter and kitty is visible)
+  // 3. Kitty cards (if current player is round starter and kitty is visible)
   const isRoundStarter =
-    gameState.currentPlayerIndex === gameState.roundStartingPlayerIndex;
+    gameState.players[gameState.roundStartingPlayerIndex]?.id ===
+    currentPlayerId;
   if (isRoundStarter && gameState.kittyCards) {
     gameState.kittyCards.forEach((card) => {
       if (belongsToGroup(card)) {
-        seenCards.add(card.commonId);
+        seenCardIds.add(card.id);
       }
     });
   }
 
-  // Filter out seen cards
-  return allCardsInGroup.filter((card) => !seenCards.has(card.commonId));
+  // Filter out seen cards by deck-specific id
+  return allCardsInGroup.filter((card) => !seenCardIds.has(card.id));
 }
 
 /**
@@ -359,13 +355,14 @@ function generateAllCardsForSuitOrTrump(
       allCards.push(Card.createCard(s, trumpInfo.trumpRank, 1));
     });
 
-    // Add trump suit cards (excluding trump rank, 24 total: 2 per rank)
-    if (trumpInfo.trumpSuit) {
+    // Add trump suit cards (excluding trump rank and No-Trump Suit.None, 24 total: 2 per rank)
+    if (trumpInfo.trumpSuit && trumpInfo.trumpSuit !== Suit.None) {
       Object.values(Rank).forEach((rank) => {
         if (
           rank !== Rank.None &&
           rank !== trumpInfo.trumpRank &&
-          trumpInfo.trumpSuit
+          trumpInfo.trumpSuit &&
+          trumpInfo.trumpSuit !== Suit.None
         ) {
           allCards.push(Card.createCard(trumpInfo.trumpSuit, rank, 0));
           allCards.push(Card.createCard(trumpInfo.trumpSuit, rank, 1));

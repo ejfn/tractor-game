@@ -12,7 +12,8 @@
     "lint": "expo lint src/ __tests__/",
     "test": "jest",
     "test:silent": "jest --silent",
-    "test:simulation": "jest __tests__/simulation/ --testPathIgnorePatterns=[]",
+    "test:simulation": "jest __tests__/simulation/gameSimulation.test.ts --testPathIgnorePatterns=[]",
+    "test:benchmark": "jest __tests__/simulation/duplicateBenchmark.test.ts --testPathIgnorePatterns=[]",
     "typecheck": "tsc --noEmit",
     "qualitycheck": "npm-run-all typecheck lint test:silent"
   },

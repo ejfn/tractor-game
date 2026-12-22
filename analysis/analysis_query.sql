@@ -20,7 +20,11 @@ ParsedLogs AS (
         JSON_EXTRACT_SCALAR(data, '$.kittyPoints') AS kitty_points_str,
         JSON_EXTRACT_SCALAR(data, '$.player') AS player,
         JSON_EXTRACT_SCALAR(data, '$.score') AS decision_score_str,
-        JSON_EXTRACT_SCALAR(data, '$.reasoning') AS reasoning,
+        COALESCE(
+            JSON_EXTRACT_SCALAR(data, '$.reasoning'),
+            TO_JSON_STRING(JSON_EXTRACT(data, '$.reasoning'))
+        ) AS reasoning,
+        JSON_EXTRACT_SCALAR(data, '$.attackingTeamWon') AS attacking_team_won_str,
         JSON_EXTRACT(data, '$.allPlays') AS all_plays,
         JSON_EXTRACT(data, '$.context') AS context
     FROM `{full_table_id}`
@@ -66,21 +70,21 @@ TeamRoleStats AS (
     GROUP BY gi.appVersion
 ),
 
--- Round Efficiency
+-- Round Efficiency (computed from round_end so Ace-defense game-ending rounds are included)
 RoundEfficiency AS (
-    SELECT 
+    SELECT
         appVersion,
         COUNT(*) as total_rounds,
         AVG(SAFE_CAST(final_points_str AS FLOAT64)) as avg_final_points,
-        AVG(CASE WHEN event = 'attacking_team_victory' THEN 1.0 ELSE 0.0 END) as attacking_round_win_rate,
-        AVG(CASE WHEN event = 'attacking_team_victory' 
-            THEN SAFE_CAST(final_points_str AS FLOAT64) 
+        AVG(CASE WHEN attacking_team_won_str = 'true' THEN 1.0 ELSE 0.0 END) as attacking_round_win_rate,
+        AVG(CASE WHEN attacking_team_won_str = 'true'
+            THEN SAFE_CAST(final_points_str AS FLOAT64)
             ELSE NULL END) as avg_attacking_win_points,
-        AVG(CASE WHEN event = 'defending_team_victory' 
-            THEN SAFE_CAST(attacking_team_points_str AS FLOAT64) 
+        AVG(CASE WHEN attacking_team_won_str = 'false'
+            THEN SAFE_CAST(COALESCE(final_points_str, attacking_team_points_str) AS FLOAT64)
             ELSE NULL END) as avg_defending_win_points
     FROM ParsedLogs
-    WHERE event IN ('attacking_team_victory', 'defending_team_victory')
+    WHERE event = 'round_end'
     GROUP BY appVersion
 ),
 
@@ -133,16 +137,75 @@ PositionPointsPerRound AS (
     LEFT JOIN RoundEfficiency r ON p.appVersion = r.appVersion
 ),
 
--- AI Strategic Effectiveness
+-- AI Strategic Effectiveness (covers both leading and following decisions)
 AIStrategicEffectiveness AS (
-    SELECT 
+    SELECT
         appVersion,
         AVG(SAFE_CAST(decision_score_str AS FLOAT64)) as avg_decision_score,
-        AVG(CASE WHEN reasoning IS NOT NULL AND reasoning != '[]' THEN 1.0 ELSE 0.0 END) as reasoning_rate,
+        AVG(CASE WHEN reasoning IS NOT NULL AND reasoning != '[]' AND reasoning != '""' THEN 1.0 ELSE 0.0 END) as reasoning_rate,
         AVG(CASE WHEN JSON_EXTRACT_SCALAR(context, '$.isAttackingTeam') = 'true' THEN 1.0 ELSE 0.0 END) as attacking_decision_rate
     FROM ParsedLogs
     WHERE event IN ('ai_leading_decision', 'ai_following_decision')
-        AND decision_score_str IS NOT NULL
+    GROUP BY appVersion
+),
+
+-- LLM Telemetry & Cost/Fallback Metrics
+LLMEffectiveness AS (
+    SELECT
+        appVersion,
+        COUNTIF(event = 'llm_decision_success') as llm_decisions,
+        COUNTIF(event = 'llm_kitty_swap_decision_success') as llm_kitty_decisions,
+        COUNTIF(event = 'llm_retries_exhausted') as llm_retries_exhausted,
+        COUNTIF(event = 'llm_fallback_triggered') as llm_fallbacks,
+        COUNTIF(STARTS_WITH(event, 'llm_adaptive_shortcut_')) as llm_shortcuts,
+        COUNTIF(event IN ('ai_leading_decision_async', 'ai_following_decision_async')) as ai_async_decisions,
+        AVG(CASE WHEN event = 'llm_api_call_success'
+            THEN SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.durationMs') AS FLOAT64)
+            ELSE NULL END) as llm_avg_latency_ms,
+        SUM(CASE WHEN event = 'llm_api_call_success'
+            THEN COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.promptTokens') AS INT64), 0)
+               + COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.completionTokens') AS INT64), 0)
+            ELSE 0 END) as llm_total_tokens,
+        SUM(CASE WHEN event = 'llm_api_call_success'
+            THEN COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.reasoningTokens') AS INT64), 0)
+            ELSE 0 END) as llm_reasoning_tokens,
+        SUM(CASE WHEN event = 'llm_api_call_success'
+            THEN COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.cachedTokens') AS INT64), 0)
+            ELSE 0 END) as llm_cached_tokens,
+        SUM(CASE WHEN event = 'llm_api_call_success'
+            THEN COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.cost') AS FLOAT64), 0.0)
+            ELSE 0.0 END) as llm_total_cost
+    FROM `{full_table_id}`
+    WHERE appVersion IS NOT NULL
+    GROUP BY appVersion
+),
+
+-- Tactical Kitty Multiplier Swings
+KittySwingStats AS (
+    SELECT
+        appVersion,
+        COUNT(*) as kitty_bonus_events,
+        AVG(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.bonusPoints') AS FLOAT64)) as avg_kitty_bonus,
+        AVG(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.multiplier') AS FLOAT64)) as avg_kitty_multiplier
+    FROM `{full_table_id}`
+    WHERE appVersion IS NOT NULL
+        AND event = 'final_trick_kitty_bonus'
+    GROUP BY appVersion
+),
+
+-- Tactical Trick KPIs (trump efficiency, points leaked when teammate winning, over-ruffs)
+TacticalKPIStats AS (
+    SELECT
+        appVersion,
+        SAFE_DIVIDE(
+            SUM(CASE WHEN JSON_EXTRACT_SCALAR(data, '$.wonWithTrump') = 'true' THEN 1 ELSE 0 END),
+            NULLIF(SUM(COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.trumpCardsPlayedCount') AS INT64), 0)), 0)
+        ) as trump_win_efficiency,
+        SUM(COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.pointsLeakedWhenTeammateWinning') AS INT64), 0)) as total_points_leaked,
+        SUM(COALESCE(SAFE_CAST(JSON_EXTRACT_SCALAR(data, '$.overRuffsCount') AS INT64), 0)) as total_over_ruffs
+    FROM `{full_table_id}`
+    WHERE appVersion IS NOT NULL
+        AND event = 'trick_completed'
     GROUP BY appVersion
 ),
 
@@ -195,7 +258,33 @@ SELECT
     -- AI strategic metrics
     ai.avg_decision_score,
     ai.reasoning_rate,
-    ai.attacking_decision_rate
+    ai.attacking_decision_rate,
+
+    -- LLM telemetry metrics
+    llm.llm_decisions,
+    llm.llm_kitty_decisions,
+    llm.llm_retries_exhausted,
+    llm.llm_fallbacks,
+    llm.llm_shortcuts,
+    llm.ai_async_decisions,
+    llm.llm_avg_latency_ms,
+    llm.llm_total_tokens,
+    llm.llm_reasoning_tokens,
+    llm.llm_cached_tokens,
+    llm.llm_total_cost,
+
+    -- Tactical kitty multiplier metrics
+    ks.kitty_bonus_events,
+    SAFE_DIVIDE(ks.kitty_bonus_events, re.total_rounds) as kitty_capture_rate,
+    ks.avg_kitty_bonus,
+    ks.avg_kitty_multiplier,
+
+    -- Tactical trick efficiency metrics
+    tk.trump_win_efficiency,
+    tk.total_points_leaked,
+    SAFE_DIVIDE(tk.total_points_leaked, re.total_rounds) as avg_points_leaked_per_round,
+    tk.total_over_ruffs,
+    SAFE_DIVIDE(tk.total_over_ruffs, re.total_rounds) as avg_over_ruffs_per_round
     
 FROM GameStats g
 LEFT JOIN TeamRoleStats tr ON g.appVersion = tr.appVersion
@@ -206,4 +295,7 @@ LEFT JOIN PositionPointsPerRound pos3 ON g.appVersion = pos3.appVersion AND pos3
 LEFT JOIN PositionPointsPerRound pos4 ON g.appVersion = pos4.appVersion AND pos4.trick_position = 4
 LEFT JOIN EfficiencyStats ef ON g.appVersion = ef.appVersion
 LEFT JOIN AIStrategicEffectiveness ai ON g.appVersion = ai.appVersion
+LEFT JOIN LLMEffectiveness llm ON g.appVersion = llm.appVersion
+LEFT JOIN KittySwingStats ks ON g.appVersion = ks.appVersion
+LEFT JOIN TacticalKPIStats tk ON g.appVersion = tk.appVersion
 ORDER BY g.appVersion

@@ -18,8 +18,8 @@ export function makeAIPlay(gameState: GameState, player: Player): Card[] {
   const { currentTrick, trumpInfo } = gameState;
 
   if (!currentTrick || currentTrick.plays.length === 0) {
-    const leadingPlay = selectLeadingPlay(gameState);
-    gameLogger.debug("ai_leading_decision", {
+    const leadingPlay = selectLeadingPlay(gameState, player.id);
+    gameLogger.debug("ai_play_dispatch_leading", {
       decisionPoint: "leading_play",
       player: player.id,
       decision: leadingPlay,
@@ -34,7 +34,7 @@ export function makeAIPlay(gameState: GameState, player: Player): Card[] {
     gameState,
     player.id,
   );
-  gameLogger.debug("ai_following_decision", {
+  gameLogger.debug("ai_play_dispatch_following", {
     decisionPoint: "following_play",
     player: player.id,
     decision: followingPlay,
@@ -54,7 +54,7 @@ export async function makeAIPlayAsync(
   const { currentTrick, trumpInfo } = gameState;
 
   if (!currentTrick || currentTrick.plays.length === 0) {
-    const leadingPlay = await selectLeadingPlayAsync(gameState);
+    const leadingPlay = await selectLeadingPlayAsync(gameState, player.id);
     gameLogger.debug("ai_leading_decision_async", {
       decisionPoint: "leading_play_async",
       player: player.id,

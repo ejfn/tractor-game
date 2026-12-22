@@ -15,6 +15,7 @@ import { gameLogger } from "../utils/gameLogger";
 export function prepareNextRound(
   state: GameState,
   roundResult: RoundResult,
+  rng?: () => number,
 ): GameState {
   const newState = { ...state };
 
@@ -100,7 +101,7 @@ export function prepareNextRound(
   }
 
   // Create and shuffle a new deck
-  const deck = shuffleDeck(createDeck());
+  const deck = rng ? shuffleDeck(createDeck(), rng) : shuffleDeck(createDeck());
 
   newState.deck = deck;
 

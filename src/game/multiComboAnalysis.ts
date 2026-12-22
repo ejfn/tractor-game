@@ -73,7 +73,7 @@ function findOptimalComboDecomposition(
   // 2. Use largest combos first
   // 3. Fill remaining with smaller combos
 
-  const sortedCombos = allCombos.sort((a, b) => {
+  const sortedCombos = [...allCombos].sort((a, b) => {
     // Sort by combo type priority: Tractor > Pair > Single
     const typePriority = {
       [ComboType.Tractor]: 3,
@@ -209,44 +209,76 @@ export function analyzeComboStructure(
 }
 
 /**
- * Check if available components can match required structure
- * Direct comparison without wrapper objects
+ * Check if available tractor sizes can satisfy all required tractor sizes
+ * (e.g., [4] satisfies [2, 2], whereas [4, 2] does NOT satisfy [3, 3]).
+ */
+export function canMatchTractorSizes(
+  availableSizes: number[],
+  requiredSizes: number[],
+): boolean {
+  if (requiredSizes.length === 0) {
+    return true;
+  }
+
+  const sortedRequired = [...requiredSizes].sort((a, b) => b - a);
+  const canAssign = (reqIdx: number, pool: number[]): boolean => {
+    if (reqIdx === sortedRequired.length) {
+      return true;
+    }
+    const req = sortedRequired[reqIdx];
+    const seen = new Set<number>();
+    for (let i = 0; i < pool.length; i++) {
+      const avail = pool[i];
+      if (avail < req || seen.has(avail)) continue;
+      seen.add(avail);
+      const nextPool = pool.slice(0, i).concat(pool.slice(i + 1));
+      const leftover = avail - req;
+      if (leftover >= 2) {
+        nextPool.push(leftover);
+      }
+      if (canAssign(reqIdx + 1, nextPool)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  return canAssign(0, availableSizes);
+}
+
+/**
+ * Check if an available card pool (length >= required) can satisfy all required components.
+ */
+export function canMatchRequiredComponents(
+  available: ComboStructure,
+  required: ComboStructure,
+): boolean {
+  if (available.totalLength < required.totalLength) {
+    return false;
+  }
+  if (available.totalPairs < required.totalPairs) {
+    return false;
+  }
+  if (available.totalTractorPairs < required.totalTractorPairs) {
+    return false;
+  }
+  return canMatchTractorSizes(
+    available.tractorSizes ?? [],
+    required.tractorSizes ?? [],
+  );
+}
+
+/**
+ * Check if available components exactly match required structure (exact length + components)
  */
 export function matchesRequiredComponents(
   available: ComboStructure,
   required: ComboStructure,
 ): boolean {
-  // Must match total length exactly
   if (available.totalLength !== required.totalLength) {
     return false;
   }
-
-  // Must have at least the required number of each component type
-  // Note: totalPairs includes all pairs (standalone + tractor pairs)
-  if (available.totalPairs < required.totalPairs) {
-    return false;
-  }
-
-  if (available.tractors < required.tractors) {
-    return false;
-  }
-
-  // For tractors, check if we have adequate tractor pairs
-  // Note: This is in addition to the total pairs check above
-  if (available.tractors > 0 && required.tractors > 0) {
-    if (available.totalTractorPairs < required.totalTractorPairs) {
-      return false;
-    }
-
-    // Check if the longest available tractor is at least as long as the longest required tractor
-    const maxAvailableTractorSize = Math.max(...available.tractorSizes);
-    const maxRequiredTractorSize = Math.max(...required.tractorSizes);
-    if (maxAvailableTractorSize < maxRequiredTractorSize) {
-      return false;
-    }
-  }
-
-  return true;
+  return canMatchRequiredComponents(available, required);
 }
 
 /**

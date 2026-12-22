@@ -334,14 +334,35 @@ describe("AI Kitty Swap Strategy", () => {
       }).toThrow("AI kitty swap: expected 33 cards (25 + 8 kitty), got 25");
     });
 
+    const createUnique33Cards = (): Card[] => {
+      const suits = [Suit.Spades, Suit.Hearts, Suit.Clubs, Suit.Diamonds];
+      const ranks = [
+        Rank.Three,
+        Rank.Four,
+        Rank.Six,
+        Rank.Seven,
+        Rank.Eight,
+        Rank.Nine,
+        Rank.Jack,
+        Rank.Queen,
+      ];
+      const cards: Card[] = [];
+      for (const suit of suits) {
+        for (const rank of ranks) {
+          if (cards.length < 33) {
+            cards.push(Card.createCard(suit, rank, 0));
+          }
+        }
+      }
+      if (cards.length < 33) {
+        cards.push(Card.createCard(Suit.Hearts, Rank.Three, 1));
+      }
+      return cards;
+    };
+
     test("should validate normal AI kitty swap returns exactly 8 cards", () => {
-      // Give bot correct number of cards
-      const cards = Array(33)
-        .fill(null)
-        .map((_, index) =>
-          Card.createCard(Suit.Hearts, Rank.Three, (index % 2) as DeckId),
-        );
-      gameState = givePlayerCards(gameState, 1, cards);
+      // Give bot 33 unique valid cards
+      gameState = givePlayerCards(gameState, 1, createUnique33Cards());
 
       // Normal AI should return exactly 8 cards
       const selectedCards = getAIKittySwap(gameState, botPlayerId);
@@ -349,13 +370,8 @@ describe("AI Kitty Swap Strategy", () => {
     });
 
     test("should validate AI selects cards from player's hand", () => {
-      // Give bot correct number of cards
-      const cards = Array(33)
-        .fill(null)
-        .map((_, index) =>
-          Card.createCard(Suit.Hearts, Rank.Three, (index % 2) as DeckId),
-        );
-      gameState = givePlayerCards(gameState, 1, cards);
+      // Give bot 33 unique valid cards
+      gameState = givePlayerCards(gameState, 1, createUnique33Cards());
 
       const player = getPlayerById(gameState, botPlayerId);
       const handCardIds = player.hand.map((c) => c.id);
@@ -370,12 +386,7 @@ describe("AI Kitty Swap Strategy", () => {
 
     test("should validate remaining cards would be exactly 25", () => {
       // This test validates the arithmetic: 33 - 8 = 25
-      const cards = Array(33)
-        .fill(null)
-        .map((_, index) =>
-          Card.createCard(Suit.Hearts, Rank.Three, (index % 2) as DeckId),
-        );
-      gameState = givePlayerCards(gameState, 1, cards);
+      gameState = givePlayerCards(gameState, 1, createUnique33Cards());
 
       // Normal case should work fine
       const selectedCards = getAIKittySwap(gameState, botPlayerId);
@@ -387,13 +398,8 @@ describe("AI Kitty Swap Strategy", () => {
     });
 
     test("should work correctly with valid 33-card setup", () => {
-      // Give bot exactly 33 cards
-      const cards = Array(33)
-        .fill(null)
-        .map((_, index) =>
-          Card.createCard(Suit.Hearts, Rank.Three, (index % 2) as DeckId),
-        );
-      gameState = givePlayerCards(gameState, 1, cards);
+      // Give bot exactly 33 unique valid cards
+      gameState = givePlayerCards(gameState, 1, createUnique33Cards());
 
       // Should work without throwing
       const selectedCards = getAIKittySwap(gameState, botPlayerId);
@@ -401,7 +407,9 @@ describe("AI Kitty Swap Strategy", () => {
       expect(selectedCards).toHaveLength(8);
       expect(Array.isArray(selectedCards)).toBe(true);
 
-      // All selected cards should have valid IDs
+      // All selected cards should have valid unique IDs
+      const ids = new Set(selectedCards.map((c) => c.id));
+      expect(ids.size).toBe(8);
       selectedCards.forEach((card) => {
         expect(card.id).toBeDefined();
         expect(typeof card.id).toBe("string");

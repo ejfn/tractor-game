@@ -5,6 +5,7 @@ import {
   PlayableSuit,
   PointPressure,
   Rank,
+  Suit,
   TrumpInfo,
 } from "../../types";
 import { CandidateLead } from "./candidateLeadDetection";
@@ -60,9 +61,14 @@ export function scoreTrumpLead(
     );
   }
 
-  // Game stage corrections
+  // Game stage corrections (scaled to 12 trumps in No-Trump rounds vs 36 in suited rounds)
+  const isNoTrump = !trumpInfo.trumpSuit || trumpInfo.trumpSuit === Suit.None;
+  const totalTrumps = isNoTrump ? 12 : 36;
+  const lateStageThreshold = Math.floor(totalTrumps * (2 / 3)); // 24 suited / 8 no-trump
+  const midStageThreshold = Math.floor(totalTrumps / 3); // 12 suited / 4 no-trump
+
   let stageBonus = 0;
-  if (context.trumpCardsPlayed > 24) {
+  if (context.trumpCardsPlayed > lateStageThreshold) {
     // late stage, promote jokers and ranks
     const promotedCards = candidate.cards.filter(
       (card) =>
@@ -76,7 +82,7 @@ export function scoreTrumpLead(
         `Late stage promotion: ${promotedCards.length} high cards (+${stageBonus}pts)`,
       );
     }
-  } else if (context.trumpCardsPlayed > 12) {
+  } else if (context.trumpCardsPlayed > midStageThreshold) {
     // midstage, promote ranks
     const rankCards = candidate.cards.filter(
       (card) => card.rank === trumpInfo.trumpRank,

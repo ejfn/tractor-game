@@ -250,30 +250,34 @@ export function handleNonTrumpLeadValidCombos(
 
   // Step 2: Check if we should beat opponent (can beat + not trumped by opponent)
   if (!isTeammateWinning && !isCurrentlyTrumped) {
-    const highestCombo = selectComboByStrategicValue(
-      analysis.validCombos,
-      trumpInfo,
-      "basic",
-      "highest",
-      1,
-      playerHand,
-    );
-
-    // Check if this combo can actually beat the current winner
     const currentWinnerCards =
       gameState.currentTrick?.plays.find(
         (play) => play.playerId === context.trickWinnerAnalysis?.currentWinner,
       )?.cards || [];
 
-    const canBeat = canBeatCombo(highestCombo, currentWinnerCards, trumpInfo);
+    // Filter beating combos BEFORE pair/tractor preference so paired bosses aren't skipped
+    const beatingCombos = analysis.validCombos.filter((combo) =>
+      canBeatCombo(combo.cards, currentWinnerCards, trumpInfo),
+    );
 
-    if (highestCombo.length > 0 && canBeat) {
-      gameLogger.debug("following_beat_opponent", {
-        player: currentPlayerId,
-        selectedCards: highestCombo.map((c) => c.toString()),
-        reason: "can_beat_and_not_trumped",
-      });
-      return highestCombo;
+    if (beatingCombos.length > 0) {
+      const highestCombo = selectComboByStrategicValue(
+        beatingCombos,
+        trumpInfo,
+        "basic",
+        "highest",
+        1,
+        playerHand,
+      );
+
+      if (highestCombo.length > 0) {
+        gameLogger.debug("following_beat_opponent", {
+          player: currentPlayerId,
+          selectedCards: highestCombo.map((c) => c.toString()),
+          reason: "can_beat_and_not_trumped",
+        });
+        return highestCombo;
+      }
     }
   }
 
@@ -341,23 +345,24 @@ function attemptToBeatWithThreshold(
     }
   }
 
-  const strongBeatingCombos = beatingCombos.filter((combo) =>
-    combo.cards.some((card) => {
-      const cardStrength = calculateCardStrategicValue(
-        card,
-        trumpInfo,
-        "contribute",
-      );
-      return cardStrength > strengthThreshold;
-    }),
-  );
+  const strongBeatingCombos = beatingCombos.filter((combo) => {
+    const comboStrength = getMaxStrategicValue(combo.cards, trumpInfo);
+    if (isTeammateWinning) {
+      return comboStrength > strengthThreshold;
+    }
+    // Opponent winning: protect scarce trump-rank/jokers (>150) on low-point tricks,
+    // allow trump suit cards (>100) to win 10+ point tricks instead of deferring to >150.
+    return trickPoints < 10
+      ? comboStrength > 100 && comboStrength <= 150
+      : comboStrength > 100;
+  });
 
   if (strongBeatingCombos.length > 0) {
-    // Use the weakest combo that still meets the threshold
+    // Use the cheapest combo (in strategic mode) that satisfies the strength rule
     return selectComboByStrategicValue(
       strongBeatingCombos,
       trumpInfo,
-      "contribute",
+      "strategic",
       "lowest",
       1,
       playerHand,
@@ -471,6 +476,7 @@ function handleSecondPlayerTrumpStrategy(
   if (beatingCombos.length === 0) return null;
 
   // Select the cheapest beating combo to take control without wasting strong trumps
+  // 2nd seat: avoid feeding Trump 10/K/5 into 3rd/4th seat
   const cheapestBeat = selectComboByStrategicValue(
     beatingCombos,
     trumpInfo,
@@ -645,10 +651,11 @@ function handleFourthPlayerTrumpStrategy(
 
   if (beatingCombos.length === 0) return null;
 
+  // 4th seat guaranteed win: use "contribute" so Trump 10/K/5 are banked ahead of Trump A/ranks/jokers
   const cheapestBeat = selectComboByStrategicValue(
     beatingCombos,
     trumpInfo,
-    "strategic",
+    "contribute",
     "lowest",
     1,
     playerHand,

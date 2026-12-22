@@ -86,7 +86,10 @@ export const pickupKittyCards = (
  * Validates that exactly 8 cards are selected for kitty swap
  */
 export const validateKittySwap = (selectedCards: Card[]): boolean => {
-  return selectedCards.length === 8;
+  if (selectedCards.length !== 8) {
+    return false;
+  }
+  return new Set(selectedCards.map((c) => c.id)).size === 8;
 };
 
 /**
@@ -98,9 +101,18 @@ export const putbackKittyCards = (
   selectedCards: Card[],
   playerId: PlayerId,
 ): GameState => {
-  if (!validateKittySwap(selectedCards)) {
+  if (selectedCards.length !== 8) {
     throw new Error(
       `Must select exactly 8 cards for kitty swap, but ${selectedCards.length} were selected`,
+    );
+  }
+
+  // Check duplicate IDs before cloning so the explicit error message is never shadowed
+  const selectedCardIds = selectedCards.map((c) => c.id);
+  const uniqueSelectedIds = new Set(selectedCardIds);
+  if (uniqueSelectedIds.size !== selectedCards.length) {
+    throw new Error(
+      `Duplicate card IDs selected for kitty swap (${uniqueSelectedIds.size} unique out of ${selectedCards.length})`,
     );
   }
 
@@ -122,11 +134,8 @@ export const putbackKittyCards = (
   }
 
   // Verify all selected cards are in the player's hand
-  const selectedCardIds = selectedCards.map((c) => c.id);
-  const handCardIds = player.hand.map((c) => c.id);
-  const invalidCards = selectedCardIds.filter(
-    (id) => !handCardIds.includes(id),
-  );
+  const handCardIds = new Set(player.hand.map((c) => c.id));
+  const invalidCards = selectedCardIds.filter((id) => !handCardIds.has(id));
 
   if (invalidCards.length > 0) {
     throw new Error(

@@ -56,6 +56,7 @@ function getAverageLLMDuration(): number {
  */
 export async function simulateLLMLatency(): Promise<void> {
   if (!isLLMEnabled()) return;
+  if (typeof process !== "undefined" && process.env?.JEST_WORKER_ID) return;
 
   const avg = getAverageLLMDuration();
   if (avg === 0) {

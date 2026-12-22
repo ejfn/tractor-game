@@ -1,4 +1,8 @@
-import { calculateCardStrategicValue } from "../../game/cardValue";
+import {
+  calculateCardStrategicValue,
+  isBiggestInSuit,
+  isTrump,
+} from "../../game/cardValue";
 import { Card, Combo, ComboType, TrumpInfo } from "../../types";
 import { findAllTractors } from "../../game/tractorLogic";
 
@@ -65,27 +69,37 @@ export function selectComboByStrategicValue(
   // TRACTOR PRESERVATION: If playerHand is provided, identify tractors to preserve them
   const tractors = playerHand ? findAllTractors(playerHand, trumpInfo) : [];
 
+  // Soft penalties preserve pairs/tractors within the same tier without overriding
+  // stronger tiers (e.g. Jokers, trump ranks, trumps) or high-point cards.
+  const TRACTOR_PRESERVATION_PENALTY = 25;
+
   const comboScores = validCombos.map((combo) => {
     const isTractorPart =
       combo.type === ComboType.Pair && isPairInTractor(combo, tractors);
+    const rawScore = combo.cards.reduce(
+      (sum, card) => sum + calculateCardStrategicValue(card, trumpInfo, mode),
+      0,
+    );
+    const effectiveScore =
+      isTractorPart && direction === "lowest"
+        ? rawScore + TRACTOR_PRESERVATION_PENALTY
+        : rawScore;
     return {
       combo,
-      score: combo.cards.reduce(
-        (sum, card) => sum + calculateCardStrategicValue(card, trumpInfo, mode),
-        0,
-      ),
+      score: effectiveScore,
       isTractorPart,
     };
   });
 
-  // Sort by score based on direction, while preserving tractors
+  // Sort by effective score (bounded tractor penalty), tie-breaking on preserving tractors
   comboScores.sort((a, b) => {
-    // First priority: prefer non-tractor-part combos (preserve tractors)
-    if (a.isTractorPart !== b.isTractorPart) {
-      return a.isTractorPart ? 1 : -1; // non-tractor-part comes first
+    if (a.score !== b.score) {
+      return direction === "highest" ? b.score - a.score : a.score - b.score;
     }
-    // Second priority: sort by strategic value based on direction
-    return direction === "highest" ? b.score - a.score : a.score - b.score;
+    if (a.isTractorPart !== b.isTractorPart) {
+      return a.isTractorPart ? 1 : -1;
+    }
+    return 0;
   });
 
   // Select the required number of combos and return all their cards
@@ -118,31 +132,58 @@ export function selectCardsByStrategicValue(
   // PAIR PRESERVATION LOGIC: Identify pairs and unpaired cards
   const { pairedCards, unpairedCards } = categorizePairs(cards);
 
+  // Bounded pair preservation penalty (only applied for "lowest"):
+  // preserves pairs over same-tier non-points without discarding Jokers/trumps/bosses
+  // or refusing to break 5-5 when contributing; "highest" never penalizes pairs.
+  const pairPenalty = mode === "contribute" ? 8 : 16;
+  const BOSS_PROTECTION_BONUS = 20;
+
   // Calculate strategic value for unpaired cards (prefer these for singles)
-  const unpairedScores = unpairedCards.map((card) => ({
-    card,
-    score: calculateCardStrategicValue(card, trumpInfo, mode),
-    isPaired: false,
-  }));
+  const unpairedScores = unpairedCards.map((card) => {
+    const rawScore = calculateCardStrategicValue(card, trumpInfo, mode);
+    const bossBonus =
+      mode === "strategic" &&
+      direction === "lowest" &&
+      !isTrump(card, trumpInfo) &&
+      isBiggestInSuit(card, trumpInfo)
+        ? BOSS_PROTECTION_BONUS
+        : 0;
+    return {
+      card,
+      score: rawScore + bossBonus,
+      isPaired: false,
+    };
+  });
 
-  // Calculate strategic value for paired cards (only use if necessary)
-  const pairedScores = pairedCards.map((card) => ({
-    card,
-    score: calculateCardStrategicValue(card, trumpInfo, mode),
-    isPaired: true,
-  }));
+  // Calculate strategic value for paired cards (penalized within tier on "lowest" only)
+  const pairedScores = pairedCards.map((card) => {
+    const rawScore = calculateCardStrategicValue(card, trumpInfo, mode);
+    const bossBonus =
+      mode === "strategic" &&
+      direction === "lowest" &&
+      !isTrump(card, trumpInfo) &&
+      isBiggestInSuit(card, trumpInfo)
+        ? BOSS_PROTECTION_BONUS
+        : 0;
+    return {
+      card,
+      score:
+        direction === "lowest" ? rawScore + bossBonus + pairPenalty : rawScore,
+      isPaired: true,
+    };
+  });
 
-  // Combine and sort: prioritize unpaired cards to preserve pairs
   const allCardScores = [...unpairedScores, ...pairedScores];
 
-  // Sort by: 1) unpaired first (to preserve pairs), 2) then by strategic value
+  // Sort by effective score, tie-breaking to preserve pairs
   allCardScores.sort((a, b) => {
-    // First priority: prefer unpaired cards (preserve pairs)
-    if (a.isPaired !== b.isPaired) {
-      return a.isPaired ? 1 : -1; // unpaired cards come first
+    if (a.score !== b.score) {
+      return direction === "highest" ? b.score - a.score : a.score - b.score;
     }
-    // Second priority: sort by strategic value
-    return direction === "highest" ? b.score - a.score : a.score - b.score;
+    if (a.isPaired !== b.isPaired) {
+      return a.isPaired ? 1 : -1;
+    }
+    return 0;
   });
 
   return allCardScores.slice(0, requiredLength).map((item) => item.card);

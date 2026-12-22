@@ -6,6 +6,7 @@ import {
   PlayerId,
   GamePhase,
   Card,
+  JokerType,
   Suit,
   Rank,
 } from "../../src/types";
@@ -23,17 +24,39 @@ describe("Bot Kitty Swap Bug", () => {
     gameState.roundStartingPlayerIndex = 1; // Bot1 index
     gameState.currentPlayerIndex = 1; // Bot1 is current player
 
-    // Give all players 25 cards each (normal 2-deck Tractor distribution)
+    // Give all players 25 unique valid 2-deck cards each
+    const fullDeck: Card[] = [];
+    const allSuits = [Suit.Spades, Suit.Hearts, Suit.Clubs, Suit.Diamonds];
+    const allRanks = [
+      Rank.Two,
+      Rank.Three,
+      Rank.Four,
+      Rank.Five,
+      Rank.Six,
+      Rank.Seven,
+      Rank.Eight,
+      Rank.Nine,
+      Rank.Ten,
+      Rank.Jack,
+      Rank.Queen,
+      Rank.King,
+      Rank.Ace,
+    ];
+    for (const deckId of [0, 1] as const) {
+      for (const suit of allSuits) {
+        for (const rank of allRanks) {
+          fullDeck.push(Card.createCard(suit, rank, deckId));
+        }
+      }
+      fullDeck.push(Card.createJoker(JokerType.Small, deckId));
+      fullDeck.push(Card.createJoker(JokerType.Big, deckId));
+    }
     gameState.players.forEach((player, index) => {
-      player.hand = Array(25)
-        .fill(null)
-        .map((_, cardIndex) => Card.createCard(Suit.Hearts, Rank.Two, 0));
+      player.hand = fullDeck.slice(index * 25, (index + 1) * 25);
     });
 
-    // Create kitty with 8 cards
-    gameState.kittyCards = Array(8)
-      .fill(null)
-      .map((_, index) => Card.createCard(Suit.Spades, Rank.Three, 0));
+    // Create kitty with 8 remaining unique cards (108 total)
+    gameState.kittyCards = fullDeck.slice(100, 108);
   });
 
   test("should handle bot kitty swap correctly", () => {

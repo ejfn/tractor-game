@@ -1,8 +1,10 @@
 import { getAIMove } from "../ai/aiLogic";
 import { makeAIPlayAsync } from "../ai/aiStrategy";
+import { buildLegalFollowingFallback } from "../ai/following/routingLogic";
 import { Card, GameState, PlayerId, Team, Trick } from "../types";
 import { gameLogger } from "../utils/gameLogger";
 import { evaluateTrickPlay } from "./cardComparison";
+import { isTrump } from "./cardValue";
 import { calculateKittyBonusInfo } from "./kittyManager";
 import { isValidPlay } from "./playValidation";
 
@@ -194,6 +196,79 @@ export function processPlay(
       newState.currentTrick.winningPlayerId ||
       newState.currentTrick.plays[0]?.playerId;
 
+    // Compute compact tactical KPIs for this completed trick
+    const trumpInfo = newState.trumpInfo;
+    const completedPlays = newState.currentTrick.plays;
+    const winningPlayerObj = newState.players.find(
+      (p) => p.id === winningPlayerId,
+    );
+    const winningTeamId = winningPlayerObj?.team;
+    const trumpCardsPlayedCount = completedPlays.reduce(
+      (sum, play) =>
+        sum + play.cards.filter((card) => isTrump(card, trumpInfo)).length,
+      0,
+    );
+    const winningPlayObj = completedPlays.find(
+      (play) => play.playerId === winningPlayerId,
+    );
+    const wonWithTrump = winningPlayObj
+      ? winningPlayObj.cards.some((card) => isTrump(card, trumpInfo))
+      : false;
+    const isNonTrumpLead =
+      completedPlays.length > 0 &&
+      completedPlays[0].cards.length > 0 &&
+      !isTrump(completedPlays[0].cards[0], trumpInfo);
+
+    let pointsLeakedWhenTeammateWinning = 0;
+    let overRuffsCount = 0;
+    let provisionalWinnerId = completedPlays[0]?.playerId;
+    let hasPreviousRuff = false;
+
+    for (let i = 1; i < completedPlays.length; i++) {
+      const play = completedPlays[i];
+      const playerObj = newState.players.find((p) => p.id === play.playerId);
+      const provWinnerObj = newState.players.find(
+        (p) => p.id === provisionalWinnerId,
+      );
+      const playTeam = playerObj?.team;
+      const playPointsLocal = play.cards.reduce((s, c) => s + c.points, 0);
+
+      // Teammate was provisionally winning when this player added points, yet opponents won the trick
+      if (
+        playTeam !== undefined &&
+        playTeam === provWinnerObj?.team &&
+        winningTeamId !== undefined &&
+        playTeam !== winningTeamId
+      ) {
+        pointsLeakedWhenTeammateWinning += playPointsLocal;
+      }
+
+      const partialTrick: Trick = {
+        ...newState.currentTrick,
+        plays: completedPlays.slice(0, i),
+        winningPlayerId: provisionalWinnerId,
+      };
+      const evalResult = evaluateTrickPlay(
+        play.cards,
+        partialTrick,
+        trumpInfo,
+        play.cards,
+      );
+      const playIsAllTrump =
+        play.cards.length > 0 &&
+        play.cards.every((card) => isTrump(card, trumpInfo));
+
+      if (evalResult.canBeat) {
+        if (isNonTrumpLead && playIsAllTrump) {
+          if (hasPreviousRuff) {
+            overRuffsCount++;
+          }
+          hasPreviousRuff = true;
+        }
+        provisionalWinnerId = play.playerId;
+      }
+    }
+
     gameLogger.info(
       "trick_completed",
       {
@@ -201,11 +276,15 @@ export function processPlay(
         winningPlayer: winningPlayerId,
         trickPoints: newState.currentTrick.points,
         isFinalTrick: isThisFinalTrick,
-        allPlays: newState.currentTrick.plays.map((play) => ({
+        allPlays: completedPlays.map((play) => ({
           playerId: play.playerId,
           cards: play.cards.map((card) => card.toString()),
         })),
         roundNumber: newState.roundNumber,
+        trumpCardsPlayedCount,
+        wonWithTrump,
+        pointsLeakedWhenTeammateWinning,
+        overRuffsCount,
       },
       `Trick ${newState.tricks.length + 1} completed: ${winningPlayerId} wins with ${newState.currentTrick.points} points${isThisFinalTrick ? " (FINAL TRICK)" : ""}`,
     );
@@ -234,7 +313,7 @@ export function processPlay(
           newState.kittyBonus = kittyBonusInfo;
 
           if (kittyBonusInfo) {
-            gameLogger.debug(
+            gameLogger.info(
               "final_trick_kitty_bonus",
               {
                 winningPlayer: winningPlayerId,
@@ -345,7 +424,7 @@ export function getAIMoveWithErrorHandling(state: GameState): {
     }
 
     // Get AI move
-    const aiMove = getAIMove(state, currentPlayer.id);
+    let aiMove = getAIMove(state, currentPlayer.id);
 
     // Validate that we received a valid move
     if (!aiMove || aiMove.length === 0) {
@@ -359,14 +438,17 @@ export function getAIMoveWithErrorHandling(state: GameState): {
         `AI player ${currentPlayer.id} returned an empty move`,
       );
 
-      // Emergency fallback: play cards to match the combo length
+      // Emergency fallback: build a legally structured play matching led suit/combo and let isValidPlay() verify
       if (currentPlayer.hand.length > 0) {
-        const comboLength = state.currentTrick?.plays[0]?.cards?.length || 1;
-        const cardsToPlay = currentPlayer.hand.slice(
-          0,
-          Math.min(comboLength, currentPlayer.hand.length),
-        );
-        return { cards: cardsToPlay };
+        const currentLeadingCards = state.currentTrick?.plays[0]?.cards;
+        aiMove =
+          currentLeadingCards && currentLeadingCards.length > 0
+            ? buildLegalFollowingFallback(
+                currentPlayer.hand,
+                currentLeadingCards,
+                state.trumpInfo,
+              )
+            : [currentPlayer.hand[0]];
       } else {
         // If AI hand is somehow empty, return error
         return {
@@ -485,7 +567,7 @@ export async function getAIMoveWithErrorHandlingAsync(
       };
     }
 
-    const aiMove: Card[] = await makeAIPlayAsync(state, currentPlayer);
+    let aiMove: Card[] = await makeAIPlayAsync(state, currentPlayer);
 
     // Validate that we received a valid move
     if (!aiMove || aiMove.length === 0) {
@@ -499,14 +581,17 @@ export async function getAIMoveWithErrorHandlingAsync(
         `AI player ${currentPlayer.id} returned an empty move`,
       );
 
-      // Emergency fallback: play cards to match the combo length
+      // Emergency fallback: build a legally structured play matching led suit/combo and let isValidPlay() verify
       if (currentPlayer.hand.length > 0) {
-        const comboLength = state.currentTrick?.plays[0]?.cards?.length || 1;
-        const cardsToPlay = currentPlayer.hand.slice(
-          0,
-          Math.min(comboLength, currentPlayer.hand.length),
-        );
-        return { cards: cardsToPlay };
+        const currentLeadingCards = state.currentTrick?.plays[0]?.cards;
+        aiMove =
+          currentLeadingCards && currentLeadingCards.length > 0
+            ? buildLegalFollowingFallback(
+                currentPlayer.hand,
+                currentLeadingCards,
+                state.trumpInfo,
+              )
+            : [currentPlayer.hand[0]];
       } else {
         // If AI hand is somehow empty, return error
         return {

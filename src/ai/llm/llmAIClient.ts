@@ -136,6 +136,7 @@ export async function callOpenRouter(
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const startTime = Date.now();
 
   try {
     const response = await fetch(apiUrl, {
@@ -181,6 +182,7 @@ export async function callOpenRouter(
 
     gameLogger.info("llm_api_call_success", {
       responseLength: assistantMessage.length,
+      durationMs: Date.now() - startTime,
       ...localExtractUsageTelemetry(data?.usage),
     });
 
@@ -251,6 +253,7 @@ function callOpenRouterNode(
       });
 
       let settled = false;
+      const startTime = Date.now();
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const req = https.request(options, (res: any) => {
@@ -299,6 +302,7 @@ function callOpenRouterNode(
 
             gameLogger.info("llm_api_call_success", {
               responseLength: assistantMessage.length,
+              durationMs: Date.now() - startTime,
               ...localExtractUsageTelemetry(data?.usage),
             });
             finishSuccess(assistantMessage);

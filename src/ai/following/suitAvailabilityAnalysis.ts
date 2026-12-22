@@ -1,6 +1,6 @@
 import { calculateCardStrategicValue, isTrump } from "../../game/cardValue";
 import { getComboType } from "../../game/comboDetection";
-import { getTractorRank } from "../../game/tractorLogic";
+import { findAllTractors } from "../../game/tractorLogic";
 import { Card, Combo, ComboType, Suit, TrumpInfo } from "../../types";
 
 /**
@@ -224,12 +224,11 @@ function findStrictValidCombos(
     case ComboType.Tractor: {
       // GAME RULE (AGENTS.md): "Tractor lead → Must have tractors (not just pairs)"
       // GAME RULE (GAME_RULES.md): "Tractor Following Rules - Same number of pairs"
-      // Tractor lead: MUST have actual tractors (not just pairs)
-      const availableTractors = findTractorsInCards(
+      // Delegate to unified tractorLogic (handles duplicate off-suit trump-rank pairs & No-Trump)
+      const availableTractors = findAllTractors(
         availableCards,
         trumpInfo,
-        requiredLength,
-      );
+      ).filter((tractor) => tractor.cards.length === requiredLength);
       validCombos.push(...availableTractors);
       break;
     }
@@ -272,85 +271,6 @@ function findPairsInCards(cards: Card[], trumpInfo: TrumpInfo): Combo[] {
   }
 
   return pairs;
-}
-
-/**
- * Find all tractors in the available cards
- */
-function findTractorsInCards(
-  cards: Card[],
-  trumpInfo: TrumpInfo,
-  requiredLength: number,
-): Combo[] {
-  const tractors: Combo[] = [];
-  const pairs = findPairsInCards(cards, trumpInfo);
-
-  // GAME RULE: Tractor length matching - if leading is 2-pair tractor (AA-KK),
-  // only find 2-pair tractors, NOT 3-pair tractors (per user feedback)
-  // Calculate required number of pairs from total card length
-  const requiredPairCount = requiredLength / 2;
-
-  if (pairs.length < requiredPairCount) {
-    return tractors; // Not enough pairs for required tractor length
-  }
-
-  // GAME RULE: Use tractor rank ordering for consecutive checking
-  // Must use getTractorRank (not compareCards) for proper tractor formation
-  const sortedPairs = pairs.sort((a, b) => {
-    const rankA = getTractorRank(a.cards[0], trumpInfo);
-    const rankB = getTractorRank(b.cards[0], trumpInfo);
-    return rankA - rankB;
-  });
-
-  // Find all possible tractors of exact required length
-  // Simple sliding window approach: try each possible starting position
-  for (
-    let start = 0;
-    start <= sortedPairs.length - requiredPairCount;
-    start++
-  ) {
-    // Check if we can form a tractor starting at position 'start'
-    let canFormTractor = true;
-
-    for (let i = 0; i < requiredPairCount - 1; i++) {
-      const currentPair = sortedPairs[start + i];
-      const nextPair = sortedPairs[start + i + 1];
-
-      if (
-        !areConsecutiveRanks(currentPair.cards[0], nextPair.cards[0], trumpInfo)
-      ) {
-        canFormTractor = false;
-        break;
-      }
-    }
-
-    if (canFormTractor) {
-      // Create tractor from exactly requiredPairCount consecutive pairs
-      const tractorPairs = sortedPairs.slice(start, start + requiredPairCount);
-      const tractorCards = tractorPairs.flatMap((pair) => pair.cards);
-
-      tractors.push({
-        type: ComboType.Tractor,
-        cards: tractorCards,
-        value: calculateComboValue(tractorCards, trumpInfo),
-      });
-    }
-  }
-
-  return tractors;
-}
-
-/**
- * Check if two cards have consecutive tractor ranks
- */
-function areConsecutiveRanks(
-  card1: Card,
-  card2: Card,
-  trumpInfo: TrumpInfo,
-): boolean {
-  const rank1 = getTractorRank(card1, trumpInfo);
-  const rank2 = getTractorRank(card2, trumpInfo);
-  return Math.abs(rank1 - rank2) === 1;
 }
 
 /**

@@ -18,7 +18,7 @@ describe("Strategic Selection - Pair Preservation", () => {
   };
 
   describe("selectCardsByStrategicValue", () => {
-    it("should preserve pairs when selecting singles", () => {
+    it("should select highest-value card in highest direction without penalizing pairs", () => {
       // Hand: K♠K♠ (pair), Q♠, J♠, 10♠ (multiple singles from same suit)
       const cards = [
         ...Card.createPair(Suit.Spades, Rank.King), // K♠K♠ pair
@@ -27,7 +27,7 @@ describe("Strategic Selection - Pair Preservation", () => {
         Card.createCard(Suit.Spades, Rank.Ten, 0), // 10♠ single
       ];
 
-      // Select 1 card - should pick highest unpaired card (Q♠), preserve K♠K♠ pair
+      // Select 1 card - "highest" must never forfeit card strength to preserve a pair
       const result = selectCardsByStrategicValue(
         cards,
         trumpInfo,
@@ -37,10 +37,7 @@ describe("Strategic Selection - Pair Preservation", () => {
       );
 
       expect(result).toHaveLength(1);
-      // Should NOT select King (which would break the pair)
-      expect(result[0].rank).not.toBe(Rank.King);
-      // Should select Queen (highest strategic value among unpaired cards)
-      expect(result[0].rank).toBe(Rank.Queen);
+      expect(result[0].rank).toBe(Rank.King);
     });
 
     it("should only break pairs when no unpaired cards available", () => {
@@ -65,7 +62,7 @@ describe("Strategic Selection - Pair Preservation", () => {
       expect(result[0].rank).toBe(Rank.King);
     });
 
-    it("should preserve pairs when selecting multiple singles", () => {
+    it("should select highest-value cards when selecting multiple singles in highest direction", () => {
       // Hand: A♠A♠ (pair), K♠, Q♠, J♠ (singles)
       const cards = [
         ...Card.createPair(Suit.Spades, Rank.Ace),
@@ -74,7 +71,7 @@ describe("Strategic Selection - Pair Preservation", () => {
         Card.createCard(Suit.Spades, Rank.Jack, 0),
       ];
 
-      // Select 2 cards - should pick 2 singles, preserve A♠A♠ pair
+      // Select 2 cards - "highest" picks the two strongest cards (A♠, A♠)
       const result = selectCardsByStrategicValue(
         cards,
         trumpInfo,
@@ -84,14 +81,11 @@ describe("Strategic Selection - Pair Preservation", () => {
       );
 
       expect(result).toHaveLength(2);
-      // Should NOT contain Ace (preserve the pair)
-      expect(result.every((card) => card.rank !== Rank.Ace)).toBe(true);
-      // Should contain the 2 highest unpaired cards (King and Queen)
       const ranks = result.map((card) => card.rank).sort();
-      expect(ranks).toEqual([Rank.King, Rank.Queen]);
+      expect(ranks).toEqual([Rank.Ace, Rank.Ace]);
     });
 
-    it("should work correctly with mixed pairs and singles", () => {
+    it("should select highest-value cards across mixed pairs and singles in highest direction", () => {
       // Hand: K♠K♠, Q♠Q♠ (pairs), J♠, 10♠, 9♠ (singles)
       const cards = [
         ...Card.createPair(Suit.Spades, Rank.King),
@@ -101,7 +95,7 @@ describe("Strategic Selection - Pair Preservation", () => {
         Card.createCard(Suit.Spades, Rank.Nine, 0),
       ];
 
-      // Select 3 cards - should use all 3 singles before breaking any pairs
+      // Select 3 cards - "highest" selects K♠, K♠, Q♠
       const result = selectCardsByStrategicValue(
         cards,
         trumpInfo,
@@ -111,13 +105,8 @@ describe("Strategic Selection - Pair Preservation", () => {
       );
 
       expect(result).toHaveLength(3);
-      // Should be the 3 singles: 10♠, 9♠, J♠ (sorted alphabetically)
       const ranks = result.map((card) => card.rank).sort();
-      expect(ranks).toEqual([Rank.Ten, Rank.Nine, Rank.Jack]);
-      // Should NOT break any pairs
-      expect(
-        result.every((card) => ![Rank.King, Rank.Queen].includes(card.rank)),
-      ).toBe(true);
+      expect(ranks).toEqual([Rank.King, Rank.King, Rank.Queen]);
     });
 
     it("should respect direction (lowest) while preserving pairs", () => {
@@ -173,7 +162,7 @@ describe("Strategic Selection - Pair Preservation", () => {
       expect(result[1].rank).toBe(Rank.Nine);
     });
 
-    it("should preserve a tractor when selecting a pair (highest direction)", () => {
+    it("should select highest-value pair in highest direction without penalizing tractors", () => {
       // Hand has: K♠K♠, Q♠Q♠ (forms a tractor) and 10♠10♠ (standalone pair)
       const kPair = Card.createPair(Suit.Spades, Rank.King);
       const qPair = Card.createPair(Suit.Spades, Rank.Queen);
@@ -187,8 +176,7 @@ describe("Strategic Selection - Pair Preservation", () => {
         { type: ComboType.Pair, cards: tenPair, value: 0 },
       ];
 
-      // Select 1 pair with "highest" direction - should pick 10♠10♠ to preserve the K♠-Q♠ tractor
-      // (even though King and Queen are individually higher strategic value)
+      // "highest" must pick the strongest pair (K♠K♠) without forfeiting strength
       const result = selectComboByStrategicValue(
         validCombos,
         trumpInfo,
@@ -199,8 +187,8 @@ describe("Strategic Selection - Pair Preservation", () => {
       );
 
       expect(result).toHaveLength(2);
-      expect(result[0].rank).toBe(Rank.Ten);
-      expect(result[1].rank).toBe(Rank.Ten);
+      expect(result[0].rank).toBe(Rank.King);
+      expect(result[1].rank).toBe(Rank.King);
     });
 
     it("should break a tractor if no other standalone pairs are available", () => {
