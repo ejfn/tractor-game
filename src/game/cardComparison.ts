@@ -65,18 +65,8 @@ export const compareCards = (
       return aLevel - bLevel; // Higher level wins
     }
 
-    // Same level trumps - need to handle specific cases
-    if (aLevel === 2) {
-      // Both are trump rank in non-trump suits - they have equal strength
-      // Return 0 to indicate equal strength (first played wins in trick context)
-      return 0;
-    } else if (aLevel === 1) {
-      // Both are trump suit - compare by rank
-      return compareRanks(cardA.rank, cardB.rank);
-    } else {
-      // Same level jokers or trump rank in trump suit - equal strength
-      return 0;
-    }
+    // Equal strategic value level (same rank in trump suit, off-suit trump ranks, or same joker)
+    return 0;
   }
 
   // Non-trump comparison
@@ -115,7 +105,7 @@ export function evaluateTrickPlay(
   // Get current winning combo
   const currentWinningCombo = getCurrentWinningCombo(currentTrick);
 
-  // Step 1: Validate combo type matching
+  // Step 1: Validate combo type and length matching
   // Allow trump responses to multi-combos (when leadingComboType is Invalid)
   if (
     leadingComboType !== proposedComboType &&
@@ -129,24 +119,39 @@ export function evaluateTrickPlay(
     };
   }
 
-  // Step 2: Check if player must follow suit
-  const hasLedSuit = playerHand.some((card) => card.suit === leadingSuit);
-  const proposedSuit = proposedPlay[0]?.suit;
+  if (proposedPlay.length !== leadingCards.length) {
+    return {
+      canBeat: false,
+      isLegal: false,
+      strength: -1,
+      reason: `Must match combo length: ${leadingCards.length} cards were led`,
+    };
+  }
 
-  if (hasLedSuit && proposedSuit !== leadingSuit) {
-    // Player has led suit but playing different suit
-    const proposedIsTrump = proposedPlay.every((card) =>
-      isTrump(card, trumpInfo),
-    );
+  // Step 2: Check if player must follow suit / trump group
+  const isLeadingTrump = leadingCards.some((card) => isTrump(card, trumpInfo));
+  const hasLedSuit = isLeadingTrump
+    ? playerHand.some((card) => isTrump(card, trumpInfo))
+    : playerHand.some(
+        (card) => card.suit === leadingSuit && !isTrump(card, trumpInfo),
+      );
+  const proposedIsTrump = proposedPlay.every((card) =>
+    isTrump(card, trumpInfo),
+  );
+  const followsLedGroup = isLeadingTrump
+    ? proposedIsTrump
+    : proposedPlay[0]?.suit === leadingSuit &&
+      !isTrump(proposedPlay[0], trumpInfo);
 
-    if (!proposedIsTrump) {
-      return {
-        canBeat: false,
-        isLegal: false,
-        strength: -1,
-        reason: `Must follow suit: have ${leadingSuit} but playing ${proposedSuit}`,
-      };
-    }
+  if (hasLedSuit && !followsLedGroup) {
+    return {
+      canBeat: false,
+      isLegal: false,
+      strength: -1,
+      reason: isLeadingTrump
+        ? "Must follow trump"
+        : `Must follow suit: have ${leadingSuit} but playing ${proposedPlay[0]?.suit}`,
+    };
   }
 
   // Step 3: Determine if play can beat current winner
@@ -248,9 +253,9 @@ export function compareTrumpMultiCombos(
     requiredComboType = ComboType.Single;
   }
 
-  // Extract the highest card of the required type from both multi-combos
-  // This is where higher combo types can satisfy lower requirements
-  // (e.g., pair can provide highest single card)
+  // Extract the highest card (and longest tractor length for tractors) of the required type
+  // from both multi-combos. Higher combo types can satisfy lower requirements
+  // (e.g., pair can provide highest single card).
   const responseHighest = getHighestComboOfType(
     responseAnalysis.combos,
     requiredComboType,
@@ -266,9 +271,17 @@ export function compareTrumpMultiCombos(
     return false; // Can't compare if either doesn't have the required type
   }
 
+  // For tractor requirements, compare longest tractor length BEFORE highest rank
+  if (
+    requiredComboType === ComboType.Tractor &&
+    responseHighest.maxTractorLength !== winningHighest.maxTractorLength
+  ) {
+    return responseHighest.maxTractorLength > winningHighest.maxTractorLength;
+  }
+
   // Final comparison: highest card of required type using trump hierarchy
   // Returns true if response card beats current winning card
-  return compareCards(responseHighest, winningHighest, trumpInfo) > 0;
+  return compareCards(responseHighest.card, winningHighest.card, trumpInfo) > 0;
 }
 
 /**
@@ -306,29 +319,33 @@ function getHighestComboOfType(
   combos: Combo[],
   targetType: ComboType,
   trumpInfo: TrumpInfo,
-): Card | null {
+): { card: Card; maxTractorLength: number } | null {
   // Collect all cards that can satisfy the target type requirement
   // Key insight: Higher combo types can provide lower type requirements
   const candidateCards: Card[] = [];
+  let maxTractorLength = 0;
 
-  for (const combo of combos) {
-    if (targetType === ComboType.Tractor) {
-      // Tractor requirement: ONLY tractors can satisfy (most restrictive)
-      // A pair cannot satisfy a tractor requirement
-      if (combo.type === ComboType.Tractor) {
+  if (targetType === ComboType.Tractor) {
+    // Tractor requirement: ONLY tractors can satisfy; restrict to longest tractor(s)
+    const tractors = combos.filter((combo) => combo.type === ComboType.Tractor);
+    if (tractors.length === 0) {
+      return null;
+    }
+    maxTractorLength = Math.max(...tractors.map((t) => t.cards.length));
+    tractors
+      .filter((t) => t.cards.length === maxTractorLength)
+      .forEach((t) => candidateCards.push(...t.cards));
+  } else {
+    for (const combo of combos) {
+      if (targetType === ComboType.Pair) {
+        // Pair requirement: Pairs AND tractors can satisfy
+        if (combo.type === ComboType.Pair || combo.type === ComboType.Tractor) {
+          candidateCards.push(...combo.cards);
+        }
+      } else {
+        // Single requirement: ANY combo can satisfy (least restrictive)
         candidateCards.push(...combo.cards);
       }
-    } else if (targetType === ComboType.Pair) {
-      // Pair requirement: Pairs AND tractors can satisfy
-      // Tractors contain pairs, so they can provide pair cards
-      if (combo.type === ComboType.Pair || combo.type === ComboType.Tractor) {
-        candidateCards.push(...combo.cards);
-      }
-    } else {
-      // Single requirement: ANY combo can satisfy (least restrictive)
-      // Pairs have single cards, tractors have single cards, singles are singles
-      // This is the key fix: trump pair can beat single multi-combo
-      candidateCards.push(...combo.cards);
     }
   }
 
@@ -337,7 +354,6 @@ function getHighestComboOfType(
   }
 
   // Find the highest card among all candidates using trump hierarchy comparison
-  // This ensures we get the strongest card that can satisfy the requirement
   let highest = candidateCards[0];
   for (const card of candidateCards) {
     if (compareCards(card, highest, trumpInfo) > 0) {
@@ -345,7 +361,7 @@ function getHighestComboOfType(
     }
   }
 
-  return highest;
+  return { card: highest, maxTractorLength };
 }
 
 /**
@@ -375,6 +391,16 @@ function canBeatMultiCombo(
   );
 }
 
+function getHighestCardInCombo(cards: Card[], trumpInfo: TrumpInfo): Card {
+  let highest = cards[0];
+  for (let i = 1; i < cards.length; i++) {
+    if (compareCards(cards[i], highest, trumpInfo) > 0) {
+      highest = cards[i];
+    }
+  }
+  return highest;
+}
+
 /**
  * Handle straight combo beating logic (singles, pairs, tractors)
  */
@@ -383,8 +409,15 @@ export function canBeatCombo(
   currentWinningCombo: Card[],
   trumpInfo: TrumpInfo,
 ): boolean {
-  const proposedSuit = proposedCombo[0]?.suit;
-  const winningSuit = currentWinningCombo[0]?.suit;
+  if (
+    proposedCombo.length === 0 ||
+    currentWinningCombo.length === 0 ||
+    proposedCombo.length !== currentWinningCombo.length
+  ) {
+    return false;
+  }
+
+  const winningSuit = currentWinningCombo[0].suit;
 
   const proposedIsTrump = proposedCombo.every((card) =>
     isTrump(card, trumpInfo),
@@ -403,17 +436,34 @@ export function canBeatCombo(
     return false;
   }
 
-  // Different suits (both non-trump) - cannot beat
-  if (proposedSuit !== winningSuit && !proposedIsTrump && !winningIsTrump) {
-    return false;
-  }
-
-  // Same suit or both trump - compare by rank/strength using compareCards
-  if (proposedSuit === winningSuit || (proposedIsTrump && winningIsTrump)) {
+  // Both trump: compare highest card (order-independent for tractors)
+  if (proposedIsTrump && winningIsTrump) {
     return (
-      compareCards(proposedCombo[0], currentWinningCombo[0], trumpInfo) > 0
+      compareCards(
+        getHighestCardInCombo(proposedCombo, trumpInfo),
+        getHighestCardInCombo(currentWinningCombo, trumpInfo),
+        trumpInfo,
+      ) > 0
     );
   }
 
-  return false;
+  // Both non-trump: must all belong to winningSuit (no mixed-suit beats)
+  const proposedMatchesSuit = proposedCombo.every(
+    (card) => !isTrump(card, trumpInfo) && card.suit === winningSuit,
+  );
+  const winningMatchesSuit = currentWinningCombo.every(
+    (card) => !isTrump(card, trumpInfo) && card.suit === winningSuit,
+  );
+  if (!proposedMatchesSuit || !winningMatchesSuit) {
+    return false;
+  }
+
+  // Same non-trump suit: compare highest card (order-independent for tractors)
+  return (
+    compareCards(
+      getHighestCardInCombo(proposedCombo, trumpInfo),
+      getHighestCardInCombo(currentWinningCombo, trumpInfo),
+      trumpInfo,
+    ) > 0
+  );
 }

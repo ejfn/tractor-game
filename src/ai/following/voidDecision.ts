@@ -2,6 +2,7 @@ import { canBeatCombo } from "../../game/cardComparison";
 import { calculateCardStrategicValue, isTrump } from "../../game/cardValue";
 import {
   Card,
+  ComboType,
   GameContext,
   GameState,
   PlayableSuit,
@@ -79,7 +80,7 @@ function evaluateTrumpSelection(
     if (beatingCombos.length > 0) {
       const trickPoints = context.trickWinnerAnalysis?.trickPoints ?? 0;
 
-      const isTractor = beatingCombos[0]?.type === "Tractor";
+      const isTractor = beatingCombos[0]?.type === ComboType.Tractor;
 
       if (
         isTractor &&
@@ -131,10 +132,11 @@ function evaluateTrumpSelection(
             fullHand,
           );
 
-          const value = calculateCardStrategicValue(
-            selectedCards[0],
-            trumpInfo,
-            "contribute",
+          // Check raw "basic" strength so Trump 5/10/K aren't confused with scarce trumps (>150)
+          const value = Math.max(
+            ...selectedCards.map((card) =>
+              calculateCardStrategicValue(card, trumpInfo, "basic"),
+            ),
           );
 
           if ((trickPoints === 0 || isTeammateWinning) && value > 150) {
@@ -145,10 +147,10 @@ function evaluateTrumpSelection(
         }
 
         const highValueCombos = beatingCombos.filter((combo) => {
-          const value = calculateCardStrategicValue(
-            combo.cards[0],
-            trumpInfo,
-            "strategic",
+          const value = Math.max(
+            ...combo.cards.map((card) =>
+              calculateCardStrategicValue(card, trumpInfo, "basic"),
+            ),
           );
           return trickPoints >= 10 ? value > 150 : value > 100;
         });
@@ -156,7 +158,7 @@ function evaluateTrumpSelection(
         return selectComboByStrategicValue(
           highValueCombos.length > 0 ? highValueCombos : beatingCombos,
           trumpInfo,
-          "strategic",
+          highValueCombos.length > 0 ? "strategic" : "basic",
           highValueCombos.length > 0 ? "lowest" : "highest",
           1,
           fullHand,
@@ -199,15 +201,45 @@ export function handleVoidScenario(
     currentPlayerId,
   );
 
-  // Step 2: If shouldContribute, ALWAYS contribute with cross-suit (including trump)
+  // Step 2: If shouldContribute, prefer non-trump point cards (never accidentally ruff own teammate)
+  const isTrumpLead = context.trickWinnerAnalysis?.isTrumpLead ?? false;
   if (shouldContribute) {
-    const contributeSelection = selectCardsByStrategicValue(
-      playerHand,
-      trumpInfo,
-      "contribute",
-      "lowest",
-      analysis.requiredLength,
-    );
+    let contributeSelection: Card[];
+    if (!isTrumpLead) {
+      const nonTrumpCards = playerHand.filter(
+        (card) => !isTrump(card, trumpInfo),
+      );
+      const trumpOnlyCards = playerHand.filter((card) =>
+        isTrump(card, trumpInfo),
+      );
+      if (nonTrumpCards.length >= analysis.requiredLength) {
+        contributeSelection = selectCardsByStrategicValue(
+          nonTrumpCards,
+          trumpInfo,
+          "contribute",
+          "lowest",
+          analysis.requiredLength,
+        );
+      } else {
+        const needed = analysis.requiredLength - nonTrumpCards.length;
+        const trumpFill = selectCardsByStrategicValue(
+          trumpOnlyCards,
+          trumpInfo,
+          "strategic",
+          "lowest",
+          needed,
+        );
+        contributeSelection = [...nonTrumpCards, ...trumpFill];
+      }
+    } else {
+      contributeSelection = selectCardsByStrategicValue(
+        playerHand,
+        trumpInfo,
+        "contribute",
+        "lowest",
+        analysis.requiredLength,
+      );
+    }
 
     gameLogger.debug("following_void_contribute", {
       player: currentPlayerId,
@@ -220,7 +252,6 @@ export function handleVoidScenario(
 
   // Step 3: If NOT contributing, evaluate trump (only for non-trump leads)
   const trumpCards = playerHand.filter((card) => isTrump(card, trumpInfo));
-  const isTrumpLead = context.trickWinnerAnalysis?.isTrumpLead ?? false;
 
   let trumpSelection: Card[] | null = null;
   if (!isTrumpLead && trumpCards.length >= analysis.requiredLength) {

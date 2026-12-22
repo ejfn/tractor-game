@@ -41,8 +41,9 @@ export type { AIDeclarationDecision };
 export const getAITrumpDeclaration = (
   gameState: GameState,
   playerId: PlayerId,
+  random: () => number = Math.random,
 ): AIDeclarationDecision => {
-  return getAITrumpDeclarationDecision(gameState, playerId);
+  return getAITrumpDeclarationDecision(gameState, playerId, random);
 };
 
 /**
@@ -89,12 +90,17 @@ export const getAIKittySwap = (
     );
   }
 
-  // Validate all selected cards are actually in the player's hand
+  // Validate all selected cards are unique (no duplicate card IDs) and in the player's hand
   const selectedCardIds = selectedCards.map((c) => c.id);
-  const handCardIds = player.hand.map((c) => c.id);
-  const invalidCards = selectedCardIds.filter(
-    (id) => !handCardIds.includes(id),
-  );
+  const uniqueSelectedIds = new Set(selectedCardIds);
+  if (uniqueSelectedIds.size !== selectedCards.length) {
+    throw new Error(
+      `AI kitty swap: duplicate card IDs selected (${uniqueSelectedIds.size} unique out of ${selectedCards.length})`,
+    );
+  }
+
+  const handCardIds = new Set(player.hand.map((c) => c.id));
+  const invalidCards = selectedCardIds.filter((id) => !handCardIds.has(id));
 
   if (invalidCards.length > 0) {
     throw new Error(
@@ -103,7 +109,9 @@ export const getAIKittySwap = (
   }
 
   // Validate that removing selected cards would leave exactly 25 cards
-  const remainingCardCount = player.hand.length - selectedCards.length;
+  const remainingCardCount = player.hand.filter(
+    (c) => !uniqueSelectedIds.has(c.id),
+  ).length;
   if (remainingCardCount !== 25) {
     throw new Error(
       `AI kitty swap: After removing ${selectedCards.length} cards, player would have ${remainingCardCount} cards instead of 25`,

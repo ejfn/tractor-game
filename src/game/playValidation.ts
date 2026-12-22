@@ -34,6 +34,16 @@ export const validateMultiComboFollowing = (
     return false;
   }
 
+  // Step 1b: Verify unique cards and hand membership
+  const playedIds = new Set(playedCards.map((card) => card.id));
+  if (playedIds.size !== playedCards.length) {
+    return false;
+  }
+  const handIds = new Set(playerHand.map((card) => card.id));
+  if (!playedCards.every((card) => handIds.has(card.id))) {
+    return false;
+  }
+
   // Step 2: Leading multi-combos are always non-trump
   const leadingSuit =
     leadingMultiCombo.combos.length > 0
@@ -83,6 +93,27 @@ export const validateMultiComboFollowing = (
   );
 };
 
+// Compute maximum tractor pairs playable within maxPairSlots using DP over disjoint tractor sizes
+function computeMaxAchievableTractorPairs(
+  tractorSizes: number[],
+  maxPairSlots: number,
+): number {
+  const reachable = new Array<boolean>(maxPairSlots + 1).fill(false);
+  reachable[0] = true;
+  for (const size of tractorSizes) {
+    for (let p = maxPairSlots; p >= 0; p--) {
+      if (!reachable[p]) continue;
+      for (let take = 2; take <= size && p + take <= maxPairSlots; take++) {
+        reachable[p + take] = true;
+      }
+    }
+  }
+  for (let p = maxPairSlots; p >= 0; p--) {
+    if (reachable[p]) return p;
+  }
+  return 0;
+}
+
 // Anti-cheat validation: Check if player used best possible structure
 const validateAntiCheatStructure = (
   playedCards: Card[],
@@ -117,12 +148,18 @@ const validateAntiCheatStructure = (
     return true; // If analysis fails, allow the play
   }
 
-  // Compute tractor pairs from structure
+  // Bound maximum achievable pairs/tractor pairs by the play length (avoids soft-locks on disjoint tractors)
+  const maxPairSlots = Math.floor(playedCards.length / 2);
+  const maxPlayablePairs = Math.min(
+    bestPossibleStructure.totalPairs,
+    maxPairSlots,
+  );
   const playedTractorPairs =
     playedStructure.tractorSizes?.reduce((sum, size) => sum + size, 0) || 0;
-  const bestPossibleTractorPairs =
-    bestPossibleStructure.tractorSizes?.reduce((sum, size) => sum + size, 0) ||
-    0;
+  const maxPlayableTractorPairs = computeMaxAchievableTractorPairs(
+    bestPossibleStructure.tractorSizes ?? [],
+    maxPairSlots,
+  );
 
   // TWO-STAGE VALIDATION: Check total pairs first, then tractor pairs
   if (
@@ -134,16 +171,16 @@ const validateAntiCheatStructure = (
 
   // ANTI-CHEAT: Check if player could have played more pairs
   if (playedStructure.totalPairs < requiredTotalPairs) {
-    // Could player have played more total pairs?
-    if (bestPossibleStructure.totalPairs > playedStructure.totalPairs) {
+    // Could player have played more total pairs within the lead length?
+    if (maxPlayablePairs > playedStructure.totalPairs) {
       return false; // Player hiding/breaking pairs - INVALID
     }
   }
 
   // Check tractor pairs specifically
   if (playedTractorPairs < requiredTractorPairs) {
-    // Could player have played more tractor pairs?
-    if (bestPossibleTractorPairs > playedTractorPairs) {
+    // Could player have played more tractor pairs within the lead length?
+    if (maxPlayableTractorPairs > playedTractorPairs) {
       return false; // Player hiding/breaking tractor pairs - INVALID
     }
   }
@@ -558,6 +595,15 @@ export function getPlayValidationError(
       return `Must play exactly ${totalLength} cards to match the leading multi-combo length.`;
     }
 
+    const playedIds = new Set(playedCards.map((card) => card.id));
+    if (playedIds.size !== playedCards.length) {
+      return "Duplicate cards played.";
+    }
+    const handIds = new Set(playerHand.map((card) => card.id));
+    if (!playedCards.every((card) => handIds.has(card.id))) {
+      return "Played cards are not in your hand.";
+    }
+
     const leadingSuit = leadingDetection.components.combos[0]?.cards[0]?.suit;
     if (leadingSuit === undefined) {
       return "Leading suit not determined.";
@@ -681,6 +727,8 @@ export function getPlayValidationError(
             : "Single";
       return `Must play a matching ${comboName} in the ${isLeadingTrump ? "Trump" : leadingSuit} suit.`;
     }
+
+    return null;
   }
 
   if (relevantCards.length >= leadingCombo.length) {

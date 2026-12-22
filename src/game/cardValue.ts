@@ -1,4 +1,4 @@
-import { Card, JokerType, Rank, TrumpInfo } from "../types";
+import { Card, JokerType, Rank, Suit, TrumpInfo } from "../types";
 
 /**
  * Card Value Functions
@@ -32,7 +32,9 @@ export const isTrump = (card: Card, trumpInfo: TrumpInfo): boolean => {
   return (
     !!card.joker ||
     card.rank === trumpInfo.trumpRank ||
-    card.suit === trumpInfo.trumpSuit
+    (trumpInfo.trumpSuit !== undefined &&
+      trumpInfo.trumpSuit !== Suit.None &&
+      card.suit === trumpInfo.trumpSuit)
   );
 };
 
@@ -92,9 +94,11 @@ export const calculateCardStrategicValue = (
     value += 100;
 
     // Use trump hierarchy
+    const hasSuitTrump =
+      trumpInfo.trumpSuit !== undefined && trumpInfo.trumpSuit !== Suit.None;
     if (card.rank === trumpInfo.trumpRank) {
-      value += card.suit === trumpInfo.trumpSuit ? 80 : 70; // Trump rank priority
-    } else if (card.suit === trumpInfo.trumpSuit) {
+      value += hasSuitTrump && card.suit === trumpInfo.trumpSuit ? 80 : 70; // Trump rank priority
+    } else if (hasSuitTrump && card.suit === trumpInfo.trumpSuit) {
       // Trump suit cards get base rank value
       value += RANK_VALUES[card.rank] || 0;
     }
@@ -104,11 +108,11 @@ export const calculateCardStrategicValue = (
   }
 
   if (card.points > 0 && card.rank !== trumpInfo.trumpRank) {
-    // Strategic adjustments
+    // Strategic adjustments (bounded by *3 so point value never crosses tier boundaries)
     if (mode === "strategic") {
-      value += card.points * 10; // Save points (increase value)
+      value += card.points * 3; // Save points (increase value within tier)
     } else if (mode === "contribute") {
-      value -= card.points * 10; // Contribute points (decrease value)
+      value -= card.points * 3; // Contribute points (decrease value within tier)
       // Extra penalty for 10s to make them less disposable than Kings: 5 > K > 10
       if (card.rank === Rank.Ten) {
         value -= 5; // extra -5 for 10

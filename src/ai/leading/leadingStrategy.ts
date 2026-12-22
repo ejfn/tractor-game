@@ -1,4 +1,4 @@
-import { Card, GameState } from "../../types";
+import { Card, GameState, PlayerId } from "../../types";
 import { gameLogger } from "../../utils/gameLogger";
 import { detectCandidateLeads } from "./candidateLeadDetection";
 import { collectLeadingContext } from "./leadingContext";
@@ -20,8 +20,13 @@ import {
  * SCORING-BASED LEADING STRATEGY
  * Main entry point for all leading play decisions
  */
-export function selectLeadingPlay(gameState: GameState): Card[] {
-  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+export function selectLeadingPlay(
+  gameState: GameState,
+  playerId?: PlayerId,
+): Card[] {
+  const currentPlayer = playerId
+    ? gameState.players.find((p) => p.id === playerId)
+    : gameState.players[gameState.currentPlayerIndex];
   if (!currentPlayer) {
     throw new Error("No current player found");
   }
@@ -113,6 +118,7 @@ export function selectLeadingPlay(gameState: GameState): Card[] {
       trumpCount: trumpCandidates.length,
       bestNonTrumpScore: bestNonTrump?.result.score || 0,
       bestTrumpScore: bestTrump?.result.score || 0,
+      isAttackingTeam: context.isAttackingTeam,
     },
   });
 
@@ -126,8 +132,11 @@ export function selectLeadingPlay(gameState: GameState): Card[] {
  */
 export async function selectLeadingPlayAsync(
   gameState: GameState,
+  playerIdOverride?: PlayerId,
 ): Promise<Card[]> {
-  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+  const currentPlayer = playerIdOverride
+    ? gameState.players.find((p) => p.id === playerIdOverride)
+    : gameState.players[gameState.currentPlayerIndex];
   if (!currentPlayer) {
     throw new Error("No current player found");
   }
@@ -177,18 +186,43 @@ export async function selectLeadingPlayAsync(
 
   // 3. Pick the rule-based winner (same logic as sync version)
   let rulesBasedPick = bestNonTrump ?? bestTrump;
+  let decisionPath = "overall_best";
 
   if (bestNonTrump !== null && bestTrump !== null) {
     if (bestNonTrump.result.score > 15) {
       rulesBasedPick = bestNonTrump;
+      decisionPath = "non_trump_good";
     } else if (bestTrump.result.score > -10) {
       rulesBasedPick = bestTrump;
+      decisionPath = "trump_selected";
     } else {
       rulesBasedPick = bestNonTrump;
+      decisionPath = "non_trump_fallback";
     }
+  } else if (bestNonTrump !== null) {
+    decisionPath = "non_trump_only";
+  } else if (bestTrump !== null) {
+    decisionPath = "trump_only";
   }
 
   const fallbackCards = rulesBasedPick?.candidate.cards ?? [];
+
+  gameLogger.debug("ai_leading_decision", {
+    decisionPoint: "scoring_based_leading",
+    player: playerId,
+    decision: fallbackCards,
+    score: rulesBasedPick?.result.score,
+    reasoning: rulesBasedPick?.result.reasoning,
+    context: {
+      totalCandidates: candidates.length,
+      decisionPath,
+      nonTrumpCount: nonTrumpCandidates.length,
+      trumpCount: trumpCandidates.length,
+      bestNonTrumpScore: bestNonTrump?.result.score || 0,
+      bestTrumpScore: bestTrump?.result.score || 0,
+      isAttackingTeam: context.isAttackingTeam,
+    },
+  });
 
   // 4. Clear decision shortcuts — skip the LLM
   if (rulesBasedPick) {

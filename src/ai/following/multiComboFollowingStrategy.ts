@@ -3,6 +3,7 @@ import { calculateCardStrategicValue, isTrump } from "../../game/cardValue";
 import { getComboType, identifyCombos } from "../../game/comboDetection";
 import {
   analyzeComboStructure,
+  canMatchRequiredComponents,
   matchesRequiredComponents,
 } from "../../game/multiComboAnalysis";
 import {
@@ -17,7 +18,7 @@ import {
   TrickPosition,
   TrumpInfo,
 } from "../../types";
-import { createGameContext } from "../aiGameContext";
+import { selectCardsByStrategicValue } from "./strategicSelection";
 
 /**
  * Multi-Combo Following Strategy for AI
@@ -43,9 +44,9 @@ export function executeMultiComboFollowingAlgorithm(
   playerHand: Card[],
   gameState: GameState,
   playerId: PlayerId,
+  context: GameContext,
 ): MultiComboFollowingResult {
   const trumpInfo = gameState.trumpInfo;
-  const context = createGameContext(gameState, playerId);
 
   // Multi-combo leads are always non-trump, so we follow the standard flow:
   const hasAnyTrump = leadingCards.some((card) => isTrump(card, trumpInfo));
@@ -90,6 +91,7 @@ function findMatchingMultiCombo(
   availableCards: Card[],
   trumpInfo: TrumpInfo,
   isTrumpResponse: boolean,
+  sortingMode: "basic" | "strategic" | "contribute" = "basic",
 ): MultiComboFollowingResult | null {
   // Check if we have enough cards (by comparing length)
   if (availableCards.length < leadingCards.length) {
@@ -105,13 +107,9 @@ function findMatchingMultiCombo(
     return null; // Analysis failed
   }
 
-  // Check if we can match the required structure
-  // Same-suit responses: Must match structure exactly (strict rule compliance)
-  // Trump responses: More flexible structure matching allowed because:
-  //   - Trump responses only need to match total length, not exact structure
-  //   - Strategic trump decisions handled later by makeStrategicTrumpDecision
+  // Check if the available pool (length >= leading) can satisfy required structure
   if (!isTrumpResponse) {
-    if (!matchesRequiredComponents(availableAnalysis, leadingAnalysis)) {
+    if (!canMatchRequiredComponents(availableAnalysis, leadingAnalysis)) {
       return null; // Cannot match structure requirements for same-suit response
     }
   }
@@ -123,6 +121,7 @@ function findMatchingMultiCombo(
     trumpInfo,
     isTrumpResponse,
     true,
+    sortingMode,
   );
 }
 
@@ -157,12 +156,19 @@ function trySameSuitFollowing(
     );
   }
 
-  // A3-A5: Try to find matching multi-combo
+  // A3-A5: Try to find matching multi-combo with mode awareness
+  const sortingMode =
+    context.trickWinnerAnalysis?.isTeammateWinning &&
+    (!context.memoryContext.nextPlayerVoidLed ||
+      context.trickPosition === TrickPosition.Fourth)
+      ? "contribute"
+      : "strategic";
   const matchingResult = findMatchingMultiCombo(
     leadingCards,
     sameSuitCards,
     trumpInfo,
     false, // Not trump response
+    sortingMode,
   );
 
   if (matchingResult) {
@@ -193,18 +199,17 @@ function tryTrumpFollowing(
   const trumpCards = playerHand.filter((card) => isTrump(card, trumpInfo));
 
   if (trumpCards.length < leadingCards.length) {
-    return null; // No enough trump cards, move to cross-suit disposal
+    return null; // Not enough trump cards, move to cross-suit disposal
   }
 
-  // B2-B4: Try to find matching trump multi-combo
-  const matchingResult = findMatchingMultiCombo(
-    leadingCards,
-    trumpCards,
-    trumpInfo,
-    true, // Trump response
-  );
-
-  if (!matchingResult) {
+  // B2-B4: Check structure capability directly without discarding a full selection pass
+  const leadingAnalysis = analyzeComboStructure(leadingCards, trumpInfo);
+  const trumpAnalysis = analyzeComboStructure(trumpCards, trumpInfo);
+  if (
+    !leadingAnalysis ||
+    !trumpAnalysis ||
+    !canMatchRequiredComponents(trumpAnalysis, leadingAnalysis)
+  ) {
     return null; // Cannot match structure with trump cards
   }
 
@@ -235,19 +240,20 @@ function createAllRemainingAndFillResponse(
     (card) => !sameSuitCards.some((same) => same.id === card.id),
   );
 
-  // Sort other cards by strategic value (lowest first for disposal)
+  // Sort other cards by strategic value with pair preservation
   const sortingValue =
     context.trickWinnerAnalysis?.isTeammateWinning &&
-    !context.memoryContext.nextPlayerVoidLed
+    (!context.memoryContext.nextPlayerVoidLed ||
+      context.trickPosition === TrickPosition.Fourth)
       ? "contribute"
       : "strategic";
-  const sortedOthers = otherCards.sort(
-    (a, b) =>
-      calculateCardStrategicValue(a, trumpInfo, sortingValue) -
-      calculateCardStrategicValue(b, trumpInfo, sortingValue),
+  const fillCards = selectCardsByStrategicValue(
+    otherCards,
+    trumpInfo,
+    sortingValue,
+    "lowest",
+    remainingNeeded,
   );
-
-  const fillCards = sortedOthers.slice(0, remainingNeeded);
   const responseCards = [...sameSuitCards, ...fillCards];
 
   return {
@@ -268,86 +274,142 @@ function selectSameSuitDisposal(
   trumpInfo: TrumpInfo,
   context: GameContext,
 ): MultiComboFollowingResult {
-  // Find available combinations, prioritizing tractors and pairs
+  const leadingAnalysis = analyzeComboStructure(leadingCards, trumpInfo);
+  const requiredTotalPairs = leadingAnalysis?.totalPairs ?? 0;
+  const requiredTractorPairs = leadingAnalysis?.totalTractorPairs ?? 0;
+
   const availableCombos = identifyCombos(sameSuitCards, trumpInfo);
 
-  // Sort combos by priority: tractors first, then pairs, then singles
   const sortingValue =
     context.trickWinnerAnalysis?.isTeammateWinning &&
-    !context.memoryContext.nextPlayerVoidLed
+    (!context.memoryContext.nextPlayerVoidLed ||
+      context.trickPosition === TrickPosition.Fourth)
       ? "contribute"
       : "strategic";
-  const sortedCombos = availableCombos.sort((a, b) => {
-    const aType = getComboType(a.cards, trumpInfo);
-    const bType = getComboType(b.cards, trumpInfo);
 
-    // Priority: Tractor > Pair > Single
-    const getPriority = (type: ComboType) => {
-      if (type === ComboType.Tractor) return 3;
-      if (type === ComboType.Pair) return 2;
-      return 1; // Singles
-    };
-
-    const priorityDiff = getPriority(aType) - getPriority(bType);
-    if (priorityDiff !== 0) return -priorityDiff; // Higher priority first
-
-    // Within same type, use lowest strategic value
-
-    const aValue = a.cards.reduce(
+  const comboValue = (combo: Combo) =>
+    combo.cards.reduce(
       (sum, card) =>
         sum + calculateCardStrategicValue(card, trumpInfo, sortingValue),
       0,
     );
-    const bValue = b.cards.reduce(
-      (sum, card) =>
-        sum + calculateCardStrategicValue(card, trumpInfo, sortingValue),
-      0,
-    );
-    return aValue - bValue; // Lower value first
-  });
 
-  // Select combinations to fill the required length
   const responseCards: Card[] = [];
   const usedCardIds = new Set<string>();
   let remainingNeeded = leadingCards.length;
+  let pairsSelected = 0;
 
-  for (const combo of sortedCombos) {
-    if (remainingNeeded <= 0) break;
+  // 1. Select disjoint tractors maximizing tractor-pair coverage up to requiredTractorPairs
+  // (satisfies validateAntiCheatStructure without needlessly dumping extra tractors)
+  if (requiredTractorPairs > 0) {
+    const tractors = availableCombos
+      .filter((c) => getComboType(c.cards, trumpInfo) === ComboType.Tractor)
+      .filter((c) => c.cards.length <= remainingNeeded)
+      .sort((a, b) => comboValue(a) - comboValue(b));
 
-    // Check if any cards in this combo are already used
-    const comboCardIds = combo.cards.map((card) => card.id);
-    const hasUsedCard = comboCardIds.some((id) => usedCardIds.has(id));
+    let bestTractorSet: Combo[] = [];
+    let bestCoverage = 0;
+    let bestCost = Infinity;
 
-    if (!hasUsedCard && combo.cards.length <= remainingNeeded) {
-      responseCards.push(...combo.cards);
-      comboCardIds.forEach((id) => usedCardIds.add(id));
-      remainingNeeded -= combo.cards.length;
+    const searchTractors = (
+      idx: number,
+      chosen: Combo[],
+      usedIds: Set<string>,
+      cardCount: number,
+      pairCoverage: number,
+      cost: number,
+    ): void => {
+      const cappedCoverage = Math.min(pairCoverage, requiredTractorPairs);
+      if (
+        cappedCoverage > bestCoverage ||
+        (cappedCoverage === bestCoverage &&
+          pairCoverage <= requiredTractorPairs &&
+          cost < bestCost)
+      ) {
+        bestCoverage = cappedCoverage;
+        bestCost = cost;
+        bestTractorSet = [...chosen];
+      }
+      if (idx >= tractors.length || cappedCoverage >= requiredTractorPairs) {
+        return;
+      }
+
+      const candidate = tractors[idx];
+      const candidatePairCount = candidate.cards.length / 2;
+      const overlaps = candidate.cards.some((c) => usedIds.has(c.id));
+      if (
+        !overlaps &&
+        cardCount + candidate.cards.length <= remainingNeeded &&
+        pairCoverage + candidatePairCount <=
+          Math.max(requiredTractorPairs, Math.floor(remainingNeeded / 2))
+      ) {
+        const nextUsed = new Set(usedIds);
+        candidate.cards.forEach((c) => nextUsed.add(c.id));
+        chosen.push(candidate);
+        searchTractors(
+          idx + 1,
+          chosen,
+          nextUsed,
+          cardCount + candidate.cards.length,
+          pairCoverage + candidatePairCount,
+          cost + comboValue(candidate),
+        );
+        chosen.pop();
+      }
+      searchTractors(idx + 1, chosen, usedIds, cardCount, pairCoverage, cost);
+    };
+
+    searchTractors(0, [], new Set<string>(), 0, 0, 0);
+
+    for (const tractor of bestTractorSet) {
+      responseCards.push(...tractor.cards);
+      tractor.cards.forEach((c) => usedCardIds.add(c.id));
+      remainingNeeded -= tractor.cards.length;
+      pairsSelected += tractor.cards.length / 2;
     }
   }
 
-  // If we still need more cards, add individual singles by lowest value
+  // 2. Cap standalone pair selection at requiredTotalPairs (don't dump extra pairs)
+  const pairsNeeded = Math.max(0, requiredTotalPairs - pairsSelected);
+  if (pairsNeeded > 0 && remainingNeeded >= 2) {
+    const pairs = availableCombos
+      .filter((c) => getComboType(c.cards, trumpInfo) === ComboType.Pair)
+      .sort((a, b) => comboValue(a) - comboValue(b));
+
+    let addedPairs = 0;
+    for (const pair of pairs) {
+      if (addedPairs >= pairsNeeded || remainingNeeded < 2) break;
+      const hasUsedCard = pair.cards.some((card) => usedCardIds.has(card.id));
+      if (!hasUsedCard) {
+        responseCards.push(...pair.cards);
+        pair.cards.forEach((card) => usedCardIds.add(card.id));
+        remainingNeeded -= 2;
+        addedPairs++;
+      }
+    }
+  }
+
+  // 3. Fill remaining slots with pair-preserving single selection
   if (remainingNeeded > 0) {
-    const usedCardIds = new Set(responseCards.map((card) => card.id));
     const unusedCards = sameSuitCards.filter(
       (card) => !usedCardIds.has(card.id),
     );
-
-    const sortedUnused = unusedCards.sort(
-      (a, b) =>
-        calculateCardStrategicValue(a, trumpInfo, sortingValue) -
-        calculateCardStrategicValue(b, trumpInfo, sortingValue),
+    const additionalCards = selectCardsByStrategicValue(
+      unusedCards,
+      trumpInfo,
+      sortingValue,
+      "lowest",
+      remainingNeeded,
     );
-
-    const additionalCards = sortedUnused.slice(0, remainingNeeded);
     responseCards.push(...additionalCards);
   }
 
   const finalCards = responseCards.slice(0, leadingCards.length);
 
   return {
-    cards: finalCards, // Ensure exact length
+    cards: finalCards,
     strategy: "same_suit_match",
-    reasoning: `Same-suit disposal: using available tractors/pairs first, then lowest singles`,
+    reasoning: `Same-suit disposal: matching up to required tractors/pairs, then lowest singles`,
     canBeat: false,
   };
 }
@@ -361,6 +423,7 @@ function playMatchingMultiCombo(
   trumpInfo: TrumpInfo,
   isTrump: boolean,
   conservationMode: boolean,
+  sortingMode: "basic" | "strategic" | "contribute" = "basic",
 ): MultiComboFollowingResult {
   // Select combinations that best match the leading structure
   const selectedCards = selectBestMatchingCombination(
@@ -369,6 +432,7 @@ function playMatchingMultiCombo(
     trumpInfo,
     isTrump,
     conservationMode,
+    sortingMode,
   );
 
   const canBeat =
@@ -391,7 +455,7 @@ function makeStrategicTrumpDecision(
   trumpInfo: TrumpInfo,
   gameState: GameState,
   playerHand: Card[],
-  _playerId: PlayerId,
+  playerId: PlayerId,
   context: GameContext,
 ): MultiComboFollowingResult {
   // Check if there's already a trump response to beat
@@ -400,12 +464,27 @@ function makeStrategicTrumpDecision(
     isTrump(card, trumpInfo),
   );
 
-  // Early return: Don't trump if teammate is winning, next opponent not void and we have yet full-trump
-  if (
-    context.trickWinnerAnalysis?.isTeammateWinning &&
-    !context.memoryContext.nextPlayerVoidLed &&
-    playerHand.some((card) => !isTrump(card, trumpInfo))
-  ) {
+  // Cost-benefit guard: avoid wasting scarce trumps (>150) or trump tractors on 0-pt non-final tricks
+  const trickPoints = context.trickWinnerAnalysis?.trickPoints ?? 0;
+  const isFinalTrick = gameState.currentTrick?.isFinalTrick ?? false;
+
+  // Early return: Don't trump/overtrump when teammate is winning safely (including 4th seat,
+  // all-trump hands, or 3rd-seat 0-point non-final tricks — dispose weakest cards instead!)
+  const resolvedIndex = gameState.players.findIndex((p) => p.id === playerId);
+  const currentIndex =
+    resolvedIndex >= 0 ? resolvedIndex : gameState.currentPlayerIndex;
+  const nextPlayerId =
+    gameState.players[(currentIndex + 1) % gameState.players.length]?.id;
+  const nextPlayerTrumpVoid =
+    nextPlayerId !== undefined &&
+    (context.memoryContext.playerMemories?.[nextPlayerId]?.trumpVoid ?? false);
+  const teammateSafeFromRuff =
+    context.trickPosition === TrickPosition.Fourth ||
+    !context.memoryContext.nextPlayerVoidLed ||
+    nextPlayerTrumpVoid ||
+    (trickPoints === 0 && !isFinalTrick);
+
+  if (context.trickWinnerAnalysis?.isTeammateWinning && teammateSafeFromRuff) {
     return selectCrossSuitDisposal(
       leadingCards,
       playerHand,
@@ -413,6 +492,18 @@ function makeStrategicTrumpDecision(
       context,
     );
   }
+
+  const isWorthRuffing = (cards: Card[]): boolean => {
+    if (trickPoints > 0 || isFinalTrick) return true;
+    const maxBasic = Math.max(
+      ...cards.map((c) => calculateCardStrategicValue(c, trumpInfo, "basic")),
+    );
+    const structure = analyzeComboStructure(cards, trumpInfo);
+    if (maxBasic > 150 || (structure && structure.tractors > 0)) {
+      return false;
+    }
+    return true;
+  };
 
   // Opponent is winning - handle trump vs non-trump scenarios
   if (isCurrentWinnerTrump) {
@@ -432,7 +523,7 @@ function makeStrategicTrumpDecision(
       leadingCards,
       trumpInfo,
     );
-    if (canBeatLeading) {
+    if (canBeatLeading && isWorthRuffing(trumpResponse)) {
       // 2. Can this trump response beat the previous trump? (strength comparison)
       const canBeatPreviousTrump = compareTrumpMultiCombos(
         trumpResponse,
@@ -461,7 +552,7 @@ function makeStrategicTrumpDecision(
       context.trickPosition === TrickPosition.Fourth,
     );
 
-    if (matchingResult.canBeat) {
+    if (matchingResult.canBeat && isWorthRuffing(matchingResult.cards)) {
       // Can beat existing non-trump with trump
       return matchingResult;
     }
@@ -487,14 +578,13 @@ function selectCrossSuitDisposal(
       ? "contribute"
       : "strategic";
 
-  // Sort all cards by strategic value (lowest first for disposal)
-  const sortedCards = [...playerHand].sort(
-    (a, b) =>
-      calculateCardStrategicValue(a, trumpInfo, sortingValue) -
-      calculateCardStrategicValue(b, trumpInfo, sortingValue),
+  const responseCards = selectCardsByStrategicValue(
+    playerHand,
+    trumpInfo,
+    sortingValue,
+    "lowest",
+    leadingCards.length,
   );
-
-  const responseCards = sortedCards.slice(0, leadingCards.length);
 
   return {
     cards: responseCards,
@@ -514,6 +604,7 @@ function selectBestMatchingCombination(
   trumpInfo: TrumpInfo,
   isTrumpResponse: boolean,
   conservationMode: boolean,
+  sortingMode: "basic" | "strategic" | "contribute" = "basic",
 ): Card[] {
   // Analyze the leading structure to understand what we need to match
   const leadingAnalysis = analyzeComboStructure(leadingCards, trumpInfo);
@@ -530,69 +621,106 @@ function selectBestMatchingCombination(
   // For structure matching, we need to select specific combinations that match the lead
   return selectStructureMatchingCards(
     availableCombos,
+    availableCards,
     leadingAnalysis,
     trumpInfo,
     isTrumpResponse,
     conservationMode,
+    sortingMode,
   );
 }
 
 /**
  * Select cards to match the exact structure of the leading combo
- * IMPORTANT: This function prioritizes strategic value when multiple options exist
+ * IMPORTANT: Matches exact tractorSizes via non-overlapping backtracking
  */
 function selectStructureMatchingCards(
   availableCombos: Combo[],
+  availableCards: Card[],
   leadingAnalysis: ComboStructure,
   trumpInfo: TrumpInfo,
   isTrumpResponse: boolean,
   conservationMode: boolean,
+  sortingMode: "basic" | "strategic" | "contribute" = "basic",
 ): Card[] {
   const selectedCards: Card[] = [];
   const usedCardIds = new Set<string>();
 
+  const comboValue = (
+    combo: Combo,
+    mode: "basic" | "strategic" | "contribute",
+  ) =>
+    combo.cards.reduce(
+      (sum, card) => sum + calculateCardStrategicValue(card, trumpInfo, mode),
+      0,
+    );
+
   // Sort function for strategic value (lowest first)
-  const sortByStrategicValue = (a: Combo, b: Combo) => {
-    const aValue = a.cards.reduce(
-      (sum, card) =>
-        sum + calculateCardStrategicValue(card, trumpInfo, "basic"),
-      0,
-    );
-    const bValue = b.cards.reduce(
-      (sum, card) =>
-        sum + calculateCardStrategicValue(card, trumpInfo, "basic"),
-      0,
-    );
-    return aValue - bValue;
-  };
+  const sortMode = isTrumpResponse ? "basic" : sortingMode;
+  const sortByStrategicValue = (a: Combo, b: Combo) =>
+    comboValue(a, sortMode) - comboValue(b, sortMode);
 
   // Helper function to move highest value combo to front for optimal trump usage
   const moveHighestToFront = (combos: Combo[]) => {
     if (combos.length > 0) {
-      const highest = combos.pop(); // Remove last item (highest value)
+      const highest = combos.pop();
       if (highest) {
-        combos.unshift(highest); // Add to front
+        combos.unshift(highest);
       }
     }
   };
 
-  // Filter and sort combos by type and strategic value (always lowest first)
-  const availableTractors = availableCombos
-    .filter(
+  // 1. Match exact required tractor sizes (longest first) via non-overlapping backtracking
+  const requiredTractorSizes = [...(leadingAnalysis.tractorSizes ?? [])].sort(
+    (a, b) => b - a,
+  );
+  if (requiredTractorSizes.length > 0) {
+    const allTractors = availableCombos.filter(
       (combo) => getComboType(combo.cards, trumpInfo) === ComboType.Tractor,
-    )
-    .sort(sortByStrategicValue);
+    );
 
-  // For trump responses, move highest tractor to front (optimal trump usage)
-  if (isTrumpResponse && !conservationMode && leadingAnalysis.tractors > 0) {
-    moveHighestToFront(availableTractors);
+    const matchTractors = (
+      reqIdx: number,
+      used: Set<string>,
+    ): Combo[] | null => {
+      if (reqIdx === requiredTractorSizes.length) {
+        return [];
+      }
+      const reqCardLen = requiredTractorSizes[reqIdx] * 2;
+      const candidates = allTractors
+        .filter((t) => t.cards.length === reqCardLen)
+        .filter((t) => !t.cards.some((c) => used.has(c.id)))
+        .sort(sortByStrategicValue);
+
+      if (isTrumpResponse && !conservationMode && reqIdx === 0) {
+        moveHighestToFront(candidates);
+      }
+
+      for (const candidate of candidates) {
+        const nextUsed = new Set(used);
+        candidate.cards.forEach((c) => nextUsed.add(c.id));
+        const rest = matchTractors(reqIdx + 1, nextUsed);
+        if (rest !== null) {
+          return [candidate, ...rest];
+        }
+      }
+      return null;
+    };
+
+    const matchedTractors = matchTractors(0, usedCardIds);
+    if (matchedTractors) {
+      for (const tractor of matchedTractors) {
+        selectedCards.push(...tractor.cards);
+        tractor.cards.forEach((card) => usedCardIds.add(card.id));
+      }
+    }
   }
 
+  // 2. Match remaining pairs (total pairs - pairs already used in tractors)
   const availablePairs = availableCombos
     .filter((combo) => getComboType(combo.cards, trumpInfo) === ComboType.Pair)
     .sort(sortByStrategicValue);
 
-  // For trump responses to pair leads, move highest pair to front
   if (
     isTrumpResponse &&
     !conservationMode &&
@@ -602,38 +730,6 @@ function selectStructureMatchingCards(
     moveHighestToFront(availablePairs);
   }
 
-  const availableSingles = availableCombos
-    .filter(
-      (combo) => getComboType(combo.cards, trumpInfo) === ComboType.Single,
-    )
-    .sort(sortByStrategicValue);
-
-  // For trump responses to single leads, move highest single to front
-  if (
-    isTrumpResponse &&
-    !conservationMode &&
-    leadingAnalysis.tractors === 0 &&
-    leadingAnalysis.totalPairs === 0
-  ) {
-    moveHighestToFront(availableSingles);
-  }
-
-  // 1. Match tractors first (if leading has tractors)
-  let tractorsNeeded = leadingAnalysis.tractors;
-  for (const tractor of availableTractors) {
-    if (tractorsNeeded <= 0) break;
-
-    const tractorCards = tractor.cards.map((c) => c.id);
-    const hasUsedCard = tractorCards.some((id) => usedCardIds.has(id));
-
-    if (!hasUsedCard) {
-      selectedCards.push(...tractor.cards);
-      tractor.cards.forEach((card) => usedCardIds.add(card.id));
-      tractorsNeeded--;
-    }
-  }
-
-  // 2. Match remaining pairs (total pairs - pairs already used in tractors)
   const remainingPairsNeeded =
     leadingAnalysis.totalPairs - leadingAnalysis.totalTractorPairs;
   let pairsSelected = 0;
@@ -641,9 +737,7 @@ function selectStructureMatchingCards(
   for (const pair of availablePairs) {
     if (pairsSelected >= remainingPairsNeeded) break;
 
-    const pairCards = pair.cards.map((c) => c.id);
-    const hasUsedCard = pairCards.some((id) => usedCardIds.has(id));
-
+    const hasUsedCard = pair.cards.some((card) => usedCardIds.has(card.id));
     if (!hasUsedCard) {
       selectedCards.push(...pair.cards);
       pair.cards.forEach((card) => usedCardIds.add(card.id));
@@ -651,19 +745,51 @@ function selectStructureMatchingCards(
     }
   }
 
-  // 3. Fill remaining with singles (lowest strategic value first)
+  // 3. Fill remaining with singles
   const remainingSinglesNeeded =
     leadingAnalysis.totalLength - selectedCards.length;
-  let singlesSelected = 0;
-
-  for (const single of availableSingles) {
-    if (singlesSelected >= remainingSinglesNeeded) break;
-
-    const singleCard = single.cards[0];
-    if (!usedCardIds.has(singleCard.id)) {
-      selectedCards.push(singleCard);
-      usedCardIds.add(singleCard.id);
-      singlesSelected++;
+  if (remainingSinglesNeeded > 0) {
+    const unusedCards = availableCards.filter(
+      (card) => !usedCardIds.has(card.id),
+    );
+    if (
+      isTrumpResponse &&
+      !conservationMode &&
+      leadingAnalysis.tractors === 0 &&
+      leadingAnalysis.totalPairs === 0
+    ) {
+      const sortedSingles = [...unusedCards].sort(
+        (a, b) =>
+          calculateCardStrategicValue(a, trumpInfo, "basic") -
+          calculateCardStrategicValue(b, trumpInfo, "basic"),
+      );
+      const highest = sortedSingles.pop();
+      if (highest) {
+        selectedCards.push(highest);
+        usedCardIds.add(highest.id);
+      }
+      const stillNeeded = leadingAnalysis.totalLength - selectedCards.length;
+      if (stillNeeded > 0) {
+        selectedCards.push(
+          ...selectCardsByStrategicValue(
+            sortedSingles,
+            trumpInfo,
+            "basic",
+            "lowest",
+            stillNeeded,
+          ),
+        );
+      }
+    } else {
+      selectedCards.push(
+        ...selectCardsByStrategicValue(
+          unusedCards,
+          trumpInfo,
+          sortMode,
+          "lowest",
+          remainingSinglesNeeded,
+        ),
+      );
     }
   }
 

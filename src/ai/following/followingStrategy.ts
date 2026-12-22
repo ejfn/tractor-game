@@ -1,16 +1,22 @@
+import { isTrump } from "../../game/cardValue";
 import { getComboType } from "../../game/comboDetection";
+import { isValidPlay } from "../../game/playValidation";
 import {
   Card,
   ComboType,
   GameContext,
   GameState,
   PlayerId,
+  Suit,
   TrumpInfo,
 } from "../../types";
 import { gameLogger } from "../../utils/gameLogger";
 import { executeMultiComboFollowingAlgorithm } from "./multiComboFollowingStrategy";
-import { routeToDecision } from "./routingLogic";
-import { analyzeSuitAvailability } from "./suitAvailabilityAnalysis";
+import { buildLegalFollowingFallback, routeToDecision } from "./routingLogic";
+import {
+  SuitAvailabilityResult,
+  analyzeSuitAvailability,
+} from "./suitAvailabilityAnalysis";
 import { callLLMForDecision, logLLMShortcut } from "../llm/llmAIStrategy";
 
 /**
@@ -63,6 +69,7 @@ export function selectFollowingPlay(
       currentPlayer.hand,
       gameState,
       currentPlayerId,
+      context,
     );
 
     if (multiComboResult && multiComboResult.strategy !== "no_valid_response") {
@@ -125,9 +132,15 @@ export function selectFollowingPlay(
       error: error instanceof Error ? error.message : String(error),
     });
 
-    // Fallback: select first x cards from hand (x = leadingCards.length)
-    const requiredLength = leadingCards.length;
-    selectedCards = currentPlayer.hand.slice(0, requiredLength);
+    // Emergency fallback matching led suit and required length
+    selectedCards = selectEmergencyFollowingFallback(
+      currentPlayer.hand,
+      leadingCards,
+      analysis.leadingSuit,
+      analysis.requiredLength,
+      trumpInfo,
+      analysis,
+    );
   }
 
   // Phase 2: Card validation before returning
@@ -135,11 +148,17 @@ export function selectFollowingPlay(
     gameLogger.warn("following_empty_selection", {
       player: currentPlayerId,
       scenario: analysis.scenario,
-      fallbackToFirstCard: true,
+      fallbackToEmergency: true,
     });
 
-    selectedCards =
-      currentPlayer.hand.length > 0 ? [currentPlayer.hand[0]] : [];
+    selectedCards = selectEmergencyFollowingFallback(
+      currentPlayer.hand,
+      leadingCards,
+      analysis.leadingSuit,
+      analysis.requiredLength,
+      trumpInfo,
+      analysis,
+    );
   }
 
   // Validate selected cards for safety
@@ -148,21 +167,40 @@ export function selectFollowingPlay(
     currentPlayer.hand,
     analysis.requiredLength,
     currentPlayerId,
+    gameState,
   );
 
   if (!isValid) {
     gameLogger.error("following_validation_failed", {
       player: currentPlayerId,
       scenario: analysis.scenario,
-      fallbackToFirstCard: true,
+      fallbackToEmergency: true,
     });
 
-    // Ultimate fallback - use first available card
-    selectedCards =
-      currentPlayer.hand.length > 0 ? [currentPlayer.hand[0]] : [];
+    // Ultimate fallback matching led suit and required length
+    selectedCards = selectEmergencyFollowingFallback(
+      currentPlayer.hand,
+      leadingCards,
+      analysis.leadingSuit,
+      analysis.requiredLength,
+      trumpInfo,
+      analysis,
+    );
   }
 
   // Final result logging
+  gameLogger.debug("ai_following_decision", {
+    decisionPoint: "following_play",
+    player: currentPlayerId,
+    decision: selectedCards,
+    reasoning: analysis.reasoning,
+    context: {
+      isAttackingTeam: context.isAttackingTeam,
+      scenario: analysis.scenario,
+      trickPosition: context.trickPosition,
+    },
+  });
+
   gameLogger.debug("following_algorithm_result", {
     player: currentPlayerId,
     position: context.trickPosition,
@@ -192,6 +230,35 @@ export function selectFollowingPlay(
   return selectedCards;
 }
 
+function selectEmergencyFollowingFallback(
+  playerHand: Card[],
+  leadingCards: Card[],
+  leadingSuit: Suit,
+  requiredLength: number,
+  trumpInfo: TrumpInfo,
+  analysis?: SuitAvailabilityResult,
+): Card[] {
+  if (playerHand.length === 0) return [];
+  if (leadingCards.length > 0) {
+    return buildLegalFollowingFallback(
+      playerHand,
+      leadingCards,
+      trumpInfo,
+      analysis,
+    );
+  }
+  const count = Math.min(requiredLength, playerHand.length);
+  const matchingSuit = playerHand.filter((card) =>
+    leadingSuit === Suit.None
+      ? isTrump(card, trumpInfo)
+      : !isTrump(card, trumpInfo) && card.suit === leadingSuit,
+  );
+  const others = playerHand.filter(
+    (card) => !matchingSuit.some((match) => match.id === card.id),
+  );
+  return [...matchingSuit, ...others].slice(0, count);
+}
+
 /**
  * Validate that selected cards are legal for the current game state.
  * Safety check to ensure the following algorithm doesn't return invalid selections.
@@ -201,34 +268,54 @@ function validateSelectedCards(
   playerHand: Card[],
   requiredLength: number,
   currentPlayerId: PlayerId,
+  gameState: GameState,
 ): boolean {
-  // Check if cards are in player's hand
-  const allCardsInHand = selectedCards.every((card) =>
-    playerHand.some(
-      (handCard) =>
-        handCard.id === card.id ||
-        (handCard.rank === card.rank && handCard.suit === card.suit),
-    ),
-  );
+  // Verify exact deck-specific card ID multiplicity against playerHand:
+  // Blocks duplicate plays of a held card (1 copy held, 2 played) and Big/Small Joker confusion,
+  // while remaining safe for synthetic test fixtures with repeated deckId: 0.
+  const handCounts = new Map<string, number>();
+  for (const card of playerHand) {
+    handCounts.set(card.id, (handCounts.get(card.id) || 0) + 1);
+  }
+  const selectedCounts = new Map<string, number>();
+  for (const card of selectedCards) {
+    const nextCount = (selectedCounts.get(card.id) || 0) + 1;
+    selectedCounts.set(card.id, nextCount);
+    if (nextCount > (handCounts.get(card.id) || 0)) {
+      gameLogger.error("following_invalid_card_selection", {
+        player: currentPlayerId,
+        selectedCards: selectedCards.map((c) => c.toString()),
+        reason:
+          (handCounts.get(card.id) || 0) === 0
+            ? "cards_not_in_hand"
+            : "duplicate_card_ids",
+      });
+      return false;
+    }
+  }
 
-  if (!allCardsInHand) {
-    gameLogger.error("following_invalid_card_selection", {
+  // Check length requirement strictly against available hand size
+  const expectedLength = Math.min(requiredLength, playerHand.length);
+  if (selectedCards.length !== expectedLength) {
+    gameLogger.warn("following_length_mismatch", {
       player: currentPlayerId,
-      selectedCards: selectedCards.map((c) => `${c.rank}${c.suit}`),
-      reason: "cards_not_in_hand",
+      selectedLength: selectedCards.length,
+      requiredLength: expectedLength,
+      reason: "length_mismatch",
     });
     return false;
   }
 
-  // Check length requirement (basic validation)
-  if (selectedCards.length !== requiredLength) {
-    gameLogger.warn("following_length_mismatch", {
-      player: currentPlayerId,
-      selectedLength: selectedCards.length,
-      requiredLength,
-      reason: "length_mismatch",
-    });
-    // This might be valid in some scenarios (insufficient cards), so just warn
+  // Validate full Shengji play legality when following an active trick
+  if (gameState.currentTrick && gameState.currentTrick.plays.length > 0) {
+    if (!isValidPlay(selectedCards, playerHand, currentPlayerId, gameState)) {
+      gameLogger.warn("following_rule_validation_failed", {
+        player: currentPlayerId,
+        selectedCards: selectedCards.map((c) => c.toString()),
+        reason: "isValidPlay_returned_false",
+      });
+      return false;
+    }
   }
 
   return true;
@@ -263,6 +350,7 @@ export async function selectFollowingPlayAsync(
       currentPlayer.hand,
       gameState,
       currentPlayerId,
+      context,
     );
     if (multiComboResult && multiComboResult.strategy !== "no_valid_response") {
       await logLLMShortcut(
@@ -335,16 +423,48 @@ export async function selectFollowingPlayAsync(
       currentPlayerId,
     );
   } catch {
-    fallbackCards =
-      currentPlayer.hand.length > 0
-        ? currentPlayer.hand.slice(0, leadingCards.length)
-        : [];
+    fallbackCards = selectEmergencyFollowingFallback(
+      currentPlayer.hand,
+      leadingCards,
+      analysis.leadingSuit,
+      analysis.requiredLength,
+      trumpInfo,
+      analysis,
+    );
   }
 
-  if (!fallbackCards || fallbackCards.length === 0) {
-    fallbackCards =
-      currentPlayer.hand.length > 0 ? [currentPlayer.hand[0]] : [];
+  if (
+    !fallbackCards ||
+    fallbackCards.length === 0 ||
+    !validateSelectedCards(
+      fallbackCards,
+      currentPlayer.hand,
+      analysis.requiredLength,
+      currentPlayerId,
+      gameState,
+    )
+  ) {
+    fallbackCards = selectEmergencyFollowingFallback(
+      currentPlayer.hand,
+      leadingCards,
+      analysis.leadingSuit,
+      analysis.requiredLength,
+      trumpInfo,
+      analysis,
+    );
   }
+
+  gameLogger.debug("ai_following_decision", {
+    decisionPoint: "following_play",
+    player: currentPlayerId,
+    decision: fallbackCards,
+    reasoning: analysis.reasoning,
+    context: {
+      isAttackingTeam: context.isAttackingTeam,
+      scenario: analysis.scenario,
+      trickPosition: context.trickPosition,
+    },
+  });
 
   gameLogger.debug("llm_following_decision", {
     playerId: currentPlayerId,
