@@ -33,8 +33,8 @@ A React Native mobile implementation of the classic Chinese card game **Tractor*
 
 ## Key Features
 
-*   **🧠 Hybrid AI Engine**: Always-on deterministic engine featuring memory-enhanced card tracking, scenario-based following, and scoring-based leading.
-*   **🤖 Optional LLM Players**: Layered on top of the deterministic engine for ambiguous trick play. Bring your own OpenRouter API key to activate.
+*   **🧠 Hybrid AI Engine**: Always-on deterministic engine featuring public-information perception, unified EV scoring, and belief-consistent endgame alpha-beta / mid-game PIMC search.
+*   **🤖 Optional LLM Players**: Layered on top of the deterministic engine for ambiguous trick play and Kitty Swap decisions. Bring your own OpenRouter API key to activate.
 *   **🔌 Enhanced LLM Config**: Features in-app model autocomplete (via OpenRouter search), persistent settings, and an auto-disable safeguard that reverts to the rule-based engine on consecutive API failures.
 *   **💾 Auto-Persistence**: Complete game state auto-saves and restores seamlessly upon app restart.
 *   **📊 BigQuery Analytics**: An analysis pipeline for running large-scale simulation game logs on Google Cloud.
@@ -44,13 +44,13 @@ A React Native mobile implementation of the classic Chinese card game **Tractor*
 
 ## How to Enable LLM Players
 
-The LLM-based player decision layer is completely optional and disabled by default. When enabled, it allows bot players (including your teammate) to consult a language model for trick-play decisions during ambiguous moments.
+The LLM-based player decision layer is completely optional and disabled by default. When enabled, it allows bot players (including your teammate) to consult a language model for trick-play and Kitty Swap decisions during ambiguous moments.
 
 To enable LLM players:
 1. **Open Settings**: Tap on any AI player's name/label on the game board screen to open the **AI Config** modal.
 2. **Switch to LLM Tab**: Select the **LLM (🧠)** tab in the segmented control at the top of the modal.
 3. **Provide OpenRouter API Key**: Paste your OpenRouter API key in the API key input field.
-4. **Choose a Model**: Keep the recommended default model (`google/gemini-3.1-flash-lite`) or select "Custom" and enter a custom OpenRouter model identifier (using the autocomplete search helper).
+4. **Choose a Model**: Keep the recommended default model (`google/gemini-3.5-flash-lite`) or select "Custom" and enter a custom OpenRouter model identifier (using the autocomplete search helper).
 5. **Verify & Save**: Tap the **Verify & Save** button. The app will first run a quick connectivity test to verify your key and model. Upon successful verification, settings will be saved/persisted and LLM mode will be activated (AI players will display a purple indicator during their turn when querying the API).
 
 ---
@@ -83,6 +83,12 @@ npm run qualitycheck
 
 # Run tests directly
 npm test
+
+# Run 2v2 duplicate-deal AI benchmark
+npm run test:benchmark
+
+# Run full-game AI simulations
+TARGET_GAMES=5 npm run test:simulation
 ```
 
 For more details on coding standards and git workflows, see **[AGENTS.md](AGENTS.md)**.

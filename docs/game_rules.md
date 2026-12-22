@@ -2,7 +2,7 @@
 
 **Comprehensive Rules & Strategy Guide for Tractor (升级/Shengji)**
 
-*For AI details, see **[AI System](AI_SYSTEM.md)** | For development, see **[AGENTS.md](../AGENTS.md)***
+*For AI details, see **[AI System](ai_system.md)** | For development, see **[AGENTS.md](../AGENTS.md)***
 
 ---
 
@@ -199,7 +199,7 @@ Work with your AI teammate to collect 80+ points per round and advance through c
 #### **Example: Rank 2, Spades Trump**
 **BJ** > **SJ** > **2♠** > **2♥=2♣=2♦** > **A♠** > **K♠** > **Q♠** > **J♠** > **10♠** > **9♠** > **8♠** > **7♠** > **6♠** > **5♠** > **4♠** > **3♠**
 
-#### **Special Tractor Formation Rule** 🆕
+#### **Special Tractor Formation Rule**
 For **tractor formation only**, the highest cards follow a **consecutive ranking system**:
 - **A♠** (1014) → **2♥/2♣/2♦** (1015) → **2♠** (1016) → **SJ** (1017) → **BJ** (1018)
 
@@ -216,6 +216,7 @@ This allows **consecutive tractor combinations**:
 - **Trump rank cards are trump regardless of suit**
 - **Jokers are always trump regardless of declaration**
 - **Equal strength rule**: Among equal trump rank off-suits, first played wins
+- **No-Trump rounds**: When no trump suit is declared (e.g., Joker pair declaration), only the 4 jokers and 8 trump-rank cards (12 cards total) are trump. All four regular suits play as non-trump.
 
 ### **Non-Trump Cards**
 - **Within suit ranking**: A > K > Q > J > 10 > 9 > 8 > 7 > 6 > 5 > 4 > 3
@@ -250,7 +251,7 @@ This allows **consecutive tractor combinations**:
   - **Joker Tractors**: Small Joker Pair + Big Joker Pair
   - **Trump Cross-Suit Tractors**: Trump suit rank pair + off-suit rank pair
   - **Rank-Skip Tractors**: Consecutive pairs with trump rank creating gaps
-  - **🆕 Consecutive High-Card Tractors**: Ace + trump ranks + jokers (see Special Tractor Formation Rule above)
+  - **Consecutive High-Card Tractors**: Ace + trump ranks + jokers (see Special Tractor Formation Rule above)
 
 #### **Trump Cross-Suit Tractors**
 - **Rule**: Trump suit rank pair can combine with off-suit rank pairs
@@ -271,7 +272,7 @@ This allows **consecutive tractor combinations**:
 #### **Invalid Tractor Examples**:
   - 7♥7♥-8♦8♦ (different suits, not trump rank)
   - 7♥7♥-9♥9♥ (non-consecutive, no valid bridge)
-  - 2♠2♠-SJ♥SJ♥ (different tractor contexts)
+  - 7♥7♥-8♥8♦ (mixed suit in second pair)
 
 ### **Combination Strength**
 - **Trump combinations always beat non-trump** of same type
@@ -300,7 +301,7 @@ This allows **consecutive tractor combinations**:
 
 **Valid Leading Multi-Combo Examples**:
 - **Q♠ + 9♠9♠ + 7♠7♠** (single + pair + pair from Spades)
-- **A♠A♠ + K♠K♠ + J♠** (pair + pair + single from Hearts)  
+- **A♠A♠ + K♠K♠ + J♠** (pair + pair + single from Spades)  
 - **K♠K♠-Q♠Q♠ + 10♠ + 8♠** (tractor + singles from Spades)
 
 **Unbeatable Analysis Example**:
@@ -390,7 +391,7 @@ Trump Responses:
 
 * **Structure & Analysis** (`multiComboAnalysis.ts`): A play is a multi-combo when it contains more than one combo from a single suit. Analysis summarizes the structure (total length, pair count, and tractors) that following plays must match.
 * **Leading Validation**: Checked in `playValidation.ts` (human plays) and proposed by `candidateLeadDetection.ts` (AI). A multi-combo lead is legal only when every component is unbeatable by the three other players' unseen cards, or all three other players are void in the suit.
-* **Unbeatable Logic** (`isComboUnbeatable` in `multiComboValidation.ts`): A component is unbeatable when no stronger same-suit combo can exist in the unseen cards, derived from played-card memory, the player's own hand, and the kitty.
+* **Unbeatable Logic** (`isComboUnbeatable` in `multiComboValidation.ts`): A component is unbeatable when no stronger same-suit combo can exist in the unseen cards, derived from public played cards (`publicCardTracking.ts`) and the player's own hand.
 * **Following Strategy** (`multiComboFollowingStrategy.ts`): Routes to `executeMultiComboFollowingAlgorithm` to match the led structure.
 * **LLM Bypass**: On the optional LLM path, multi-combo following is short-circuited to `executeMultiComboFollowingAlgorithm` (logged as `llm_adaptive_shortcut_follow_multi_combo`) because the response is deterministic.
 
@@ -615,5 +616,5 @@ Based on attacking team's total points:
 ---
 
 **Related Documentation:**
-- **[AI System](AI_SYSTEM.md)** - AI intelligence documentation
+- **[AI System](ai_system.md)** - AI intelligence documentation
 - **[AGENTS.md](../AGENTS.md)** - Development guidelines
