@@ -51,7 +51,7 @@ export function scoreTrumpLead(
   const effectiveConservation = isFinal
     ? 0
     : candidate.metadata.totalPairs > 0 && trumpPullEV > 0
-      ? baseConservation * 0.45
+      ? baseConservation * (candidate.metadata.isUnbeatable ? 0.15 : 0.5)
       : baseConservation * 0.85;
 
   let expectedPointDelta = 0;
@@ -65,6 +65,12 @@ export function scoreTrumpLead(
     reasoning.push(
       `Unbeatable trump lead (tempo +${tempoValue.toFixed(1)}, bank pts +${expectedPointDelta.toFixed(1)})`,
     );
+    if (candidate.metadata.totalPairs > 0 && trumpPullEV !== 0) {
+      expectedPointDelta += trumpPullEV;
+      reasoning.push(
+        `Unbeatable trump pair pull EV (${trumpPullEV.toFixed(1)})`,
+      );
+    }
   } else {
     // Beatable trump lead risks feeding its points to opponents
     if (candidate.metadata.points > 0) {
@@ -73,13 +79,15 @@ export function scoreTrumpLead(
         `Beatable trump point risk (${expectedPointDelta.toFixed(1)})`,
       );
     }
-    // Pull EV: pairs/tractors get full pulling credit (keep initiative / drain enemy pairs),
-    // whereas beatable single trumps surrender the lead and get only modest credit.
+    // Pull EV: beatable pairs/tractors get discounted positive pull credit so they stay below
+    // unruffed off-suit Aces, while beatable single trumps get only modest credit.
     const pullBase =
       candidate.metadata.totalPairs > 0
-        ? trumpPullEV
+        ? trumpPullEV > 0
+          ? trumpPullEV * 0.65
+          : trumpPullEV
         : trumpPullEV > 0
-          ? trumpPullEV * 0.4
+          ? trumpPullEV * 0.35
           : trumpPullEV;
     expectedPointDelta += pullBase;
     if (pullBase !== 0) {
@@ -89,17 +97,19 @@ export function scoreTrumpLead(
 
   // Pair / tractor draining power: forces enemy trump pairs and flushes trump points
   if (candidate.metadata.totalPairs > 0) {
-    const pairDrainBonus =
-      candidate.metadata.totalPairs *
-      (context.opponents.isTrumpVoid ? 2 : 16) *
-      (candidate.metadata.isUnbeatable ? 1.25 : 0.85);
+    const pairDrainBonus = candidate.metadata.isUnbeatable
+      ? candidate.metadata.totalPairs * (context.opponents.isTrumpVoid ? 2 : 20)
+      : candidate.metadata.totalPairs *
+        (context.opponents.isTrumpVoid ? 2 : 12);
     tempoValue += pairDrainBonus;
     reasoning.push(
       `${candidate.metadata.totalPairs} trump pair(s) drain (+${pairDrainBonus.toFixed(1)})`,
     );
 
     if (context.leadTrumpPairsPlayed + context.playerTrumpPairs >= 3) {
-      const momentumBonus = 8 * candidate.metadata.totalPairs;
+      const momentumBonus = candidate.metadata.isUnbeatable
+        ? 8 * candidate.metadata.totalPairs
+        : 4 * Math.min(2, candidate.metadata.totalPairs);
       tempoValue += momentumBonus;
       reasoning.push(`Multi-pair trump control (+${momentumBonus.toFixed(1)})`);
     }
@@ -249,6 +259,19 @@ export function scoreNonTrumpLead(
       const multiBonus = Math.min(24, candidate.cards.length * 4);
       tempoValue += multiBonus;
       reasoning.push(`Multi-combo tempo (+${multiBonus.toFixed(1)})`);
+    }
+    if (
+      !isFinal &&
+      candidate.type === ComboType.Single &&
+      !candidate.metadata.isBreakingPair &&
+      !ruffThreat.anyOpponentCanRuff &&
+      suitLength === 1
+    ) {
+      const singletonBossBonus = 8;
+      tempoValue += singletonBossBonus;
+      reasoning.push(
+        `Singleton unbeatable ${suit} boss (avoid crash / create void +${singletonBossBonus.toFixed(1)})`,
+      );
     }
   } else {
     // Beatable lead: penalize ANY point card proportionally (fixes unpenalized single 5s!)

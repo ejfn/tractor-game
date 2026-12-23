@@ -264,7 +264,11 @@ export function pickFastRolloutMove(state: SimState): Card[] {
       })[0];
     }
 
-    if (state.trickPoints >= 5 || isFourthSeat) {
+    if (
+      state.trickPoints >= 5 ||
+      isFourthSeat ||
+      isTrump(leadingCards[0], state.trumpInfo)
+    ) {
       const winners = combos.filter((m) =>
         canBeatCombo(m, winningCards, state.trumpInfo),
       );
