@@ -170,6 +170,45 @@ describe("PIMC Search & Unified Async Entry", () => {
     expect(pick).toBeNull();
   });
 
+  test("searchLeadingMove excludes candidates outside ambiguityGapThreshold when top-2 are close", () => {
+    const state = createMidGameConservedState();
+    const context = createGameContext(state, PlayerId.Bot1);
+    const hand = state.players[1].hand;
+    const distinctCards: Card[] = [];
+    const seenCommonIds = new Set<string>();
+    for (const card of hand) {
+      if (seenCommonIds.has(card.commonId)) continue;
+      seenCommonIds.add(card.commonId);
+      distinctCards.push(card);
+      if (distinctCards.length === 3) break;
+    }
+    expect(distinctCards).toHaveLength(3);
+
+    const [topCard, secondCard, farCard] = distinctCards;
+    const pick = searchLeadingMove(state, PlayerId.Bot1, context, [
+      { cards: [topCard], score: 50 },
+      { cards: [secondCard], score: 48 },
+      { cards: [farCard], score: 20 },
+    ]);
+
+    if (pick !== null) {
+      const pickedCommonIds = pick.map((c) => c.commonId);
+      expect(pickedCommonIds).not.toContain(farCard.commonId);
+      expect(
+        pickedCommonIds.includes(topCard.commonId) ||
+          pickedCommonIds.includes(secondCard.commonId),
+      ).toBe(true);
+    }
+
+    // When only a single unique move is within threshold (e.g. duplicate copies of top card), search returns null
+    const duplicateTopPick = searchLeadingMove(state, PlayerId.Bot1, context, [
+      { cards: [topCard], score: 50 },
+      { cards: [topCard], score: 50 },
+      { cards: [farCard], score: 20 },
+    ]);
+    expect(duplicateTopPick).toBeNull();
+  });
+
   test("getAIMoveAsync guards empty hand safely", async () => {
     const state = createGameState({
       trumpInfo: TRUMP,
