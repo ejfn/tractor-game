@@ -1,5 +1,7 @@
 # Tractor (升级)
 
+This repository is superseded by [ejfn/shengji](https://github.com/ejfn/shengji).
+
 A React Native mobile implementation of the classic Chinese card game **Tractor** (also known as Shengji/升级), featuring a hybrid AI engine (always-on rule-based algorithms with an optional LLM layer) and authentic trick-taking gameplay.
 
 ![Platforms](https://img.shields.io/badge/Platforms-Android%20%7C%20iOS-blue)
